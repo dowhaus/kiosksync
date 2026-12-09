@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/dowhaus/appconf v0.1.1
 	github.com/dowhaus/apprun v0.5.0
-	github.com/dowhaus/sets v0.2.0
+	github.com/dowhaus/sets v0.2.1
 )
 
 require (

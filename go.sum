@@ -4,7 +4,7 @@ github.com/dowhaus/appconf v0.1.1 h1:2Ux8tO31AISjeja9MuOB1C+OvxQPO1Jt+L3DGRlxgHA
 github.com/dowhaus/appconf v0.1.1/go.mod h1:/ZODmkB61Ehpdc27tvz6sxCahIFEYdTQcx5G6mqSfHg=
 github.com/dowhaus/apprun v0.5.0 h1:VEUSWDkA/mkkwCNDxeWITWStOGGCZltlrJ48Jqf6oe4=
 github.com/dowhaus/apprun v0.5.0/go.mod h1:NIAqBwRYaVpostUMGlMsz2O6P39II/qh3FMqe4YJB0E=
-github.com/dowhaus/sets v0.2.0 h1:CZNNgrqPxRdPGWUUNyHjbK9ful19vBxOatjGSpmSlVY=
-github.com/dowhaus/sets v0.2.0/go.mod h1:Jg4Ud3hxAhqedp4h4Q8YD3sCDDcTOkLZLPYpsWQCiGY=
+github.com/dowhaus/sets v0.2.1 h1:r9nnXZCIQLehOmf58G35huEydPG1ymKLO3JwcArc9to=
+github.com/dowhaus/sets v0.2.1/go.mod h1:koDY7IeejI2wapqT3wekhZ+bCzdOxL1U/mquZyL1c2c=
 go.yaml.in/yaml/v4 v4.0.0 h1:/LG1pNO84Z4l603j/xMn69CcS5OYhMQ/f7l2LoQUGuw=
 go.yaml.in/yaml/v4 v4.0.0/go.mod h1:aZqd9kCMsGL7AuUv/m/PvWLdg5sjJsZ4oHDEnfPPfY0=
