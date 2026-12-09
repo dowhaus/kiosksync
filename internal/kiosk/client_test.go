@@ -1,0 +1,125 @@
+package kiosk_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/dowhaus/kiosksync/internal/kiosk"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type errReadCloser struct{}
+
+func (errReadCloser) Read([]byte) (int, error) { return 0, errors.New("read boom") }
+func (errReadCloser) Close() error             { return nil }
+
+func TestClientLifecycle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/login":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			switch body["password"] {
+			case "good":
+				_, _ = io.WriteString(w, `{"token":"tok-1"}`)
+			case "empty":
+				_, _ = io.WriteString(w, `{"token":""}`)
+			case "badjson":
+				_, _ = io.WriteString(w, `{`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/settings/export":
+			if r.Header.Get("Authorization") != "Bearer tok-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"browser.zoom":0.75,"voice.wake_arbitration":true}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/settings":
+			_, _ = io.WriteString(w, `{"ok":true,"rejected":[],"errors":{}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := kiosk.NewClient(kiosk.WithHTTPClient(srv.Client()))
+	ctx := context.Background()
+
+	tok, err := c.Login(ctx, srv.URL, "good")
+	if err != nil || tok != "tok-1" {
+		t.Fatalf("Login failed: tok=%q err=%v", tok, err)
+	}
+	if _, err := c.Login(ctx, srv.URL, "empty"); err == nil {
+		t.Fatal("expected error for empty token")
+	}
+	if _, err := c.Login(ctx, srv.URL, "badjson"); err == nil {
+		t.Fatal("expected decode error")
+	}
+	if _, err := c.Login(ctx, srv.URL, "wrong"); err == nil {
+		t.Fatal("expected HTTP 401 error")
+	}
+
+	settings, err := c.ExportSettings(ctx, srv.URL, tok)
+	if err != nil || settings["browser.zoom"] != 0.75 {
+		t.Fatalf("ExportSettings: got=%v err=%v", settings, err)
+	}
+	if _, err := c.ExportSettings(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error")
+	}
+
+	res, err := c.PatchSettings(ctx, srv.URL, tok, map[string]any{"browser.zoom": 0.9})
+	if err != nil || !res.OK {
+		t.Fatalf("PatchSettings: res=%+v err=%v", res, err)
+	}
+}
+
+func TestClientTransportErrors(t *testing.T) {
+	ctx := context.Background()
+
+	// Unreachable server wraps UnreachableError.
+	srv := httptest.NewServer(http.NewServeMux())
+	closedURL := srv.URL
+	srv.Close()
+
+	c := kiosk.NewClient(nil)
+	_, err := c.Login(ctx, closedURL, "pw")
+	uerr, ok := errors.AsType[*kiosk.UnreachableError](err)
+	if !ok || uerr.Error() == "" || uerr.Unwrap() == nil {
+		t.Fatalf("expected UnreachableError, got %v", err)
+	}
+
+	// Bad URL fails NewRequestWithContext.
+	if _, err := c.Login(ctx, "http://[::1]:badport", "pw"); err == nil {
+		t.Fatal("expected request build error")
+	}
+
+	// Unmarshalable patch value fails json.Marshal.
+	if _, err := c.PatchSettings(ctx, "http://127.0.0.1:2324", "tok", map[string]any{"bad": math.NaN()}); err == nil {
+		t.Fatal("expected marshal error")
+	}
+
+	// Body read failure.
+	badBodyClient := kiosk.NewClient(kiosk.WithHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       errReadCloser{},
+			}, nil
+		}),
+	}))
+	if _, err := badBodyClient.ExportSettings(ctx, "http://127.0.0.1:2324", "tok"); err == nil || !strings.Contains(err.Error(), "read boom") {
+		t.Fatalf("expected read boom error, got %v", err)
+	}
+}

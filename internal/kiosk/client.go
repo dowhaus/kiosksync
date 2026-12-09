@@ -1,0 +1,139 @@
+// Package kiosk implements the Kiosk Satellite Remote Administration HTTP client.
+package kiosk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const defaultClientTimeout = 10 * time.Second
+
+// PatchResult reports the outcome of PATCH /api/settings.
+type PatchResult struct {
+	OK       bool              `json:"ok"`
+	Rejected []string          `json:"rejected"`
+	Errors   map[string]string `json:"errors"`
+}
+
+// UnreachableError wraps transport errors when a tablet cannot be reached.
+type UnreachableError struct {
+	Err error
+}
+
+func (e *UnreachableError) Error() string { return e.Err.Error() }
+func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// Client talks to a Kiosk Satellite device's :2324 Remote Administration API.
+type Client interface {
+	Login(ctx context.Context, baseURL, password string) (string, error)
+	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
+	PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error)
+}
+
+type httpClient struct {
+	hc *http.Client
+}
+
+// Option configures NewClient.
+type Option func(*httpClient)
+
+// WithHTTPClient overrides the underlying *http.Client.
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *httpClient) {
+		if hc != nil {
+			c.hc = hc
+		}
+	}
+}
+
+// NewClient constructs a Kiosk Satellite API Client.
+func NewClient(opts ...Option) Client {
+	c := &httpClient{
+		hc: &http.Client{Timeout: defaultClientTimeout},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+func (c *httpClient) Login(ctx context.Context, baseURL, password string) (string, error) {
+	slog.Debug("logging into kiosk", "base_url", baseURL)
+	var resp struct {
+		Token string `json:"token"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/login", "", map[string]string{"password": password}, &resp)
+	if err != nil {
+		return "", err
+	}
+	if resp.Token == "" {
+		return "", errors.New("empty token in login response")
+	}
+	return resp.Token, nil
+}
+
+func (c *httpClient) ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error) {
+	slog.Debug("exporting kiosk settings", "base_url", baseURL)
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/settings/export", token, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *httpClient) PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error) {
+	slog.Debug("patching kiosk settings", "base_url", baseURL, "count", len(patch))
+	var out PatchResult
+	err := c.doJSON(ctx, http.MethodPatch, baseURL+"/api/settings", token, patch, &out)
+	return out, err
+}
+
+func (c *httpClient) doJSON(ctx context.Context, method, url, token string, reqBody, dst any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return &UnreachableError{Err: err}
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d on %s %s: %s", resp.StatusCode, method, url, strings.TrimSpace(string(raw)))
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("decode %s %s: %w", method, url, err)
+	}
+	return nil
+}
