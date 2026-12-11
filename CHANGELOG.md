@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/dowhaus/kiosksync/compare/v0.2.0...v0.2.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/dowhaus/appconf to v0.1.2 ([#9](https://github.com/dowhaus/kiosksync/issues/9)) ([d4e6c6b](https://github.com/dowhaus/kiosksync/commit/d4e6c6b6574d8ff13369f763b539bd14ff4a17e4))
+* **deps:** update module github.com/dowhaus/apprun to v0.7.1 ([#10](https://github.com/dowhaus/kiosksync/issues/10)) ([e77d2ba](https://github.com/dowhaus/kiosksync/commit/e77d2bab4ceba7ba0ef0dde4e564a1a9de8008c4))
+
 ## [0.2.0](https://github.com/dowhaus/kiosksync/compare/v0.1.1...v0.2.0) (2026-12-11)
 
 
