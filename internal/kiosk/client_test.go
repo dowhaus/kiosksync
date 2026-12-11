@@ -40,6 +40,12 @@ func TestClientLifecycle(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
 			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/settings":
+			if r.Header.Get("Authorization") != "Bearer tok-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"settings":[{"key":"browser.zoom","default":1.0,"value":0.75,"secret":false,"perDevice":false}]}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/settings/export":
 			if r.Header.Get("Authorization") != "Bearer tok-1" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -77,6 +83,14 @@ func TestClientLifecycle(t *testing.T) {
 	}
 	if _, err := c.ExportSettings(ctx, srv.URL, "bad"); err == nil {
 		t.Fatal("expected unauthorized error")
+	}
+
+	defs, err := c.ListSettings(ctx, srv.URL, tok)
+	if err != nil || len(defs) != 1 || defs[0].Key != "browser.zoom" || defs[0].Default != 1.0 {
+		t.Fatalf("ListSettings: got=%+v err=%v", defs, err)
+	}
+	if _, err := c.ListSettings(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error for ListSettings")
 	}
 
 	res, err := c.PatchSettings(ctx, srv.URL, tok, map[string]any{"browser.zoom": 0.9})

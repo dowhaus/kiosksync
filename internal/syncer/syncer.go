@@ -12,10 +12,12 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/dowhaus/apprun"
 	"github.com/dowhaus/kiosksync/internal/config"
 	"github.com/dowhaus/kiosksync/internal/kiosk"
+	"go.yaml.in/yaml/v4"
 )
 
 var sensitiveKeyRE = regexp.MustCompile(`(?i)(password|token|secret|key)`)
@@ -102,8 +104,9 @@ func (s *Syncer) Run(ctx context.Context) error {
 	}
 
 	var unreachable, failed int64
+	var snapshots []tabletSnapshot
 	for _, tablet := range targets {
-		status := s.reconcileOne(ctx, tablet)
+		status, defs := s.reconcileOne(ctx, tablet)
 		s.inc(status)
 		switch status {
 		case "unreachable":
@@ -111,6 +114,12 @@ func (s *Syncer) Run(ctx context.Context) error {
 		case "failed":
 			failed++
 		}
+		if len(defs) > 0 {
+			snapshots = append(snapshots, tabletSnapshot{name: tablet.Name, defs: defs})
+		}
+	}
+	if s.diff {
+		s.renderUnmanagedNonDefault(snapshots, targets)
 	}
 
 	if failed > 0 {
@@ -122,8 +131,16 @@ func (s *Syncer) Run(ctx context.Context) error {
 	return nil
 }
 
-// Export fetches and formats live settings for tabletName as JSON.
-func (s *Syncer) Export(ctx context.Context, tabletName string, includeSecrets bool) (string, error) {
+// ExportOptions controls how Export fetches and formats live tablet settings.
+type ExportOptions struct {
+	IncludeSecrets bool
+	NonDefault     bool
+	Unmanaged      bool
+	YAML           bool
+}
+
+// Export fetches and formats live settings for tabletName as JSON or YAML.
+func (s *Syncer) Export(ctx context.Context, tabletName string, opts ExportOptions) (string, error) {
 	tablet, err := s.findTablet(tabletName)
 	if err != nil {
 		return "", err
@@ -137,26 +154,46 @@ func (s *Syncer) Export(ctx context.Context, tabletName string, includeSecrets b
 	if err != nil {
 		return "", fmt.Errorf("login %s: %w", tablet.Name, err)
 	}
-	settings, err := s.client.ExportSettings(ctx, baseURL, token)
-	if err != nil {
-		return "", fmt.Errorf("export %s: %w", tablet.Name, err)
-	}
-	if !includeSecrets {
-		redacted := make(map[string]any, len(settings))
-		for k, v := range settings {
-			if sensitiveKeyRE.MatchString(k) {
-				redacted[k] = "[redacted]"
-			} else {
-				redacted[k] = v
+
+	var settings map[string]any
+	if opts.NonDefault {
+		defs, err := s.client.ListSettings(ctx, baseURL, token)
+		if err != nil {
+			return "", fmt.Errorf("list settings %s: %w", tablet.Name, err)
+		}
+		settings = make(map[string]any)
+		for _, d := range defs {
+			if isNonDefault(d) {
+				settings[d.Key] = settingExportValue(d)
 			}
 		}
-		settings = redacted
+	} else {
+		raw, err := s.client.ExportSettings(ctx, baseURL, token)
+		if err != nil {
+			return "", fmt.Errorf("export %s: %w", tablet.Name, err)
+		}
+		settings = raw
+		if !opts.IncludeSecrets {
+			settings = redactSettingsMap(raw)
+		}
 	}
-	encoded, err := json.MarshalIndent(settings, "", "  ")
+
+	if opts.Unmanaged {
+		for k := range s.desiredSettings(tablet) {
+			delete(settings, k)
+		}
+	}
+
+	var encoded []byte
+	if opts.YAML {
+		encoded, err = yaml.Marshal(settings)
+	} else {
+		encoded, err = json.MarshalIndent(settings, "", "  ")
+	}
 	if err != nil {
 		return "", err
 	}
-	return string(encoded) + "\n", nil
+	return strings.TrimRight(string(encoded), "\n") + "\n", nil
 }
 
 func (s *Syncer) selectTablets() ([]config.Tablet, error) {
@@ -179,60 +216,185 @@ func (s *Syncer) findTablet(name string) (config.Tablet, error) {
 	return config.Tablet{}, fmt.Errorf("unknown tablet %q", name)
 }
 
-func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) string {
+type tabletSnapshot struct {
+	name string
+	defs []kiosk.SettingDefinition
+}
+
+func redactSettingsMap(settings map[string]any) map[string]any {
+	redacted := make(map[string]any, len(settings))
+	for k, v := range settings {
+		if sensitiveKeyRE.MatchString(k) {
+			redacted[k] = "[redacted]"
+		} else {
+			redacted[k] = v
+		}
+	}
+	return redacted
+}
+
+func isNonDefault(def kiosk.SettingDefinition) bool {
+	if def.Hidden {
+		return false
+	}
+	if def.Secret {
+		str, ok := def.Value.(string)
+		return ok && str != ""
+	}
+	return !ValuesEqual(def.Value, def.Default)
+}
+
+func settingExportValue(d kiosk.SettingDefinition) any {
+	if d.Secret || sensitiveKeyRE.MatchString(d.Key) {
+		return "[redacted]"
+	}
+	return d.Value
+}
+
+func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string, []kiosk.SettingDefinition) {
 	desired := s.desiredSettings(tablet)
-	if len(desired) == 0 {
+	if len(desired) == 0 && !s.diff {
 		slog.Debug("no managed settings for tablet", "tablet", tablet.Name)
 		s.linef("ok    %s (0 managed settings)", tablet.Name)
-		return "ok"
+		return "ok", nil
 	}
 
 	pw := s.passwordFn(tablet)
 	if pw == "" {
 		slog.Error("missing admin password", "tablet", tablet.Name)
 		s.linef("err   %s: missing admin password", tablet.Name)
-		return "failed"
+		return "failed", nil
 	}
 
 	baseURL := tablet.BaseURL(s.cfg.Port)
 	token, err := s.client.Login(ctx, baseURL, pw)
 	if err != nil {
-		return s.handleNetError(tablet.Name, "login", err)
+		return s.handleNetError(tablet.Name, "login", err), nil
 	}
 
-	current, err := s.client.ExportSettings(ctx, baseURL, token)
-	if err != nil {
-		return s.handleNetError(tablet.Name, "export", err)
+	status := "ok"
+	if len(desired) > 0 {
+		current, err := s.client.ExportSettings(ctx, baseURL, token)
+		if err != nil {
+			return s.handleNetError(tablet.Name, "export", err), nil
+		}
+
+		patch := computePatch(desired, current)
+		if len(patch) == 0 {
+			slog.Debug("tablet in sync", "tablet", tablet.Name, "settings", len(desired))
+		} else {
+			s.logDrift(tablet.Name, patch, current)
+			if !s.update {
+				status = "drift"
+			} else {
+				slog.Info("patching tablet settings", "tablet", tablet.Name, "count", len(patch))
+				res, err := s.client.PatchSettings(ctx, baseURL, token, patch)
+				if err != nil {
+					return s.handleNetError(tablet.Name, "patch", err), nil
+				}
+				if !res.OK {
+					slog.Error("tablet rejected settings", "tablet", tablet.Name, "rejected", res.Rejected, "errors", res.Errors)
+					s.linef("err   %s: rejected=%v errors=%v", tablet.Name, res.Rejected, res.Errors)
+					return "failed", nil
+				}
+				s.linef("fixed %s (%d setting(s) updated)", tablet.Name, len(patch))
+				status = "changed"
+			}
+		}
 	}
 
-	patch := computePatch(desired, current)
-	if len(patch) == 0 {
-		slog.Debug("tablet in sync", "tablet", tablet.Name, "settings", len(desired))
-		return "ok"
+	var defs []kiosk.SettingDefinition
+	if s.diff {
+		defs, err = s.client.ListSettings(ctx, baseURL, token)
+		if err != nil {
+			return s.handleNetError(tablet.Name, "list-settings", err), nil
+		}
+	}
+	return status, defs
+}
+
+func (s *Syncer) renderUnmanagedNonDefault(snapshots []tabletSnapshot, targets []config.Tablet) {
+	if len(snapshots) == 0 {
+		return
+	}
+	desiredByTablet := make(map[string]map[string]any, len(targets))
+	for _, t := range targets {
+		desiredByTablet[t.Name] = s.desiredSettings(t)
 	}
 
-	s.logDrift(tablet.Name, patch, current)
-	if !s.update {
-		return "drift"
+	unmanagedByTablet := make(map[string]map[string]kiosk.SettingDefinition, len(snapshots))
+	for _, snap := range snapshots {
+		desired := desiredByTablet[snap.name]
+		entries := make(map[string]kiosk.SettingDefinition)
+		for _, d := range snap.defs {
+			if !isNonDefault(d) {
+				continue
+			}
+			if _, managed := desired[d.Key]; managed {
+				continue
+			}
+			entries[d.Key] = d
+		}
+		unmanagedByTablet[snap.name] = entries
 	}
 
-	slog.Info("patching tablet settings", "tablet", tablet.Name, "count", len(patch))
-	res, err := s.client.PatchSettings(ctx, baseURL, token, patch)
-	if err != nil {
-		return s.handleNetError(tablet.Name, "patch", err)
+	shared := make(map[string]any)
+	first := snapshots[0].name
+	for k, d := range unmanagedByTablet[first] {
+		if d.PerDevice {
+			continue
+		}
+		firstVal := settingExportValue(d)
+		allMatch := true
+		for _, snap := range snapshots[1:] {
+			other, ok := unmanagedByTablet[snap.name][k]
+			if !ok || other.PerDevice || !ValuesEqual(firstVal, settingExportValue(other)) {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			shared[k] = firstVal
+		}
 	}
-	if !res.OK {
-		slog.Error("tablet rejected settings", "tablet", tablet.Name, "rejected", res.Rejected, "errors", res.Errors)
-		s.linef("err   %s: rejected=%v errors=%v", tablet.Name, res.Rejected, res.Errors)
-		return "failed"
+
+	type tabletDrift struct {
+		Name     string         `yaml:"name"`
+		Settings map[string]any `yaml:"settings"`
 	}
-	s.linef("fixed %s (%d setting(s) updated)", tablet.Name, len(patch))
-	return "changed"
+	var tablets []tabletDrift
+	for _, snap := range snapshots {
+		perTablet := make(map[string]any)
+		for k, d := range unmanagedByTablet[snap.name] {
+			if _, ok := shared[k]; ok {
+				continue
+			}
+			perTablet[k] = settingExportValue(d)
+		}
+		if len(perTablet) > 0 {
+			tablets = append(tablets, tabletDrift{Name: snap.name, Settings: perTablet})
+		}
+	}
+
+	if len(shared) == 0 && len(tablets) == 0 {
+		return
+	}
+	payload := struct {
+		Shared  map[string]any `yaml:"shared,omitempty"`
+		Tablets []tabletDrift  `yaml:"tablets,omitempty"`
+	}{
+		Shared:  shared,
+		Tablets: tablets,
+	}
+	if raw, err := yaml.Marshal(&payload); err == nil {
+		s.writeLine("# Unmanaged non-default settings (copy into config.yaml to adopt):")
+		s.writeLine("%s", strings.TrimRight(string(raw), "\n"))
+	}
 }
 
 func (s *Syncer) handleNetError(name, op string, err error) string {
-	if _, ok := errors.AsType[*kiosk.UnreachableError](err); ok {
-		slog.Warn("tablet unreachable", "tablet", name, "op", op, "err", err)
+	if uerr, ok := errors.AsType[*kiosk.UnreachableError](err); ok {
+		slog.Warn("tablet unreachable", "tablet", name, "op", op, "err", uerr)
 		s.linef("skip  %s (unreachable during %s)", name, op)
 		return "unreachable"
 	}
@@ -259,7 +421,13 @@ func (s *Syncer) logDrift(name string, patch, current map[string]any) {
 		return
 	}
 	for _, k := range keys {
-		_, _ = fmt.Fprintf(s.out, "      %s: %s -> %s\n", k, FormatValue(k, current[k]), FormatValue(k, patch[k]))
+		s.writeLine("      %s: %s -> %s", k, FormatValue(k, current[k]), FormatValue(k, patch[k]))
+	}
+}
+
+func (s *Syncer) writeLine(format string, args ...any) {
+	if _, err := fmt.Fprintf(s.out, format+"\n", args...); err != nil {
+		slog.Debug("write output line failed", "err", err)
 	}
 }
 

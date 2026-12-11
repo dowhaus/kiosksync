@@ -11,9 +11,9 @@ kiosksync --config /etc/kiosksync/config.yaml --env-file /etc/gofig/secrets/kios
 # Apply drifted settings
 kiosksync -u --config /etc/kiosksync/config.yaml --env-file /etc/gofig/secrets/kiosk.env
 
-# Target a single tablet or export live settings
+# Target a single tablet, inspect non-default drift, or export live settings
 kiosksync --tablet KitchenRefrigerator1 --diff
-kiosksync export --tablet KitchenRefrigerator1
+kiosksync export --tablet KitchenRefrigerator1 --non-default --unmanaged --yaml
 ```
 
 ## Configuration

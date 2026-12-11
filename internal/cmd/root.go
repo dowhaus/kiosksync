@@ -15,7 +15,7 @@ func RootCmd(c *apprun.Cmd) func() error {
 	c.RegisterPersistentBool("strict", "", false, "fail if the env file is missing or any tablet is unreachable")
 
 	c.AddSubCommand("sync", "reconcile tablet settings against config (use -u to write)", syncCmd)
-	c.AddSubCommand("export", "export live settings JSON from a single tablet", exportCmd)
+	c.AddSubCommand("export", "export live settings from a single tablet", exportCmd)
 
 	c.AddSummary("kiosksync")
 
