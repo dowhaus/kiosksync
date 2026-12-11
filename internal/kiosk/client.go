@@ -31,9 +31,20 @@ type UnreachableError struct {
 func (e *UnreachableError) Error() string { return e.Err.Error() }
 func (e *UnreachableError) Unwrap() error { return e.Err }
 
+// SettingDefinition describes a setting and its live vs default value from GET /api/settings.
+type SettingDefinition struct {
+	Key       string `json:"key"`
+	Default   any    `json:"default"`
+	Value     any    `json:"value"`
+	Secret    bool   `json:"secret"`
+	PerDevice bool   `json:"perDevice"`
+	Hidden    bool   `json:"hidden"`
+}
+
 // Client talks to a Kiosk Satellite device's :2324 Remote Administration API.
 type Client interface {
 	Login(ctx context.Context, baseURL, password string) (string, error)
+	ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error)
 	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
 	PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error)
 }
@@ -80,6 +91,18 @@ func (c *httpClient) Login(ctx context.Context, baseURL, password string) (strin
 		return "", errors.New("empty token in login response")
 	}
 	return resp.Token, nil
+}
+
+// ListSettings fetches setting definitions, factory defaults, and live values via GET /api/settings.
+func (c *httpClient) ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error) {
+	slog.Debug("listing kiosk setting definitions", "base_url", baseURL)
+	var resp struct {
+		Settings []SettingDefinition `json:"settings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/settings", token, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Settings, nil
 }
 
 func (c *httpClient) ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error) {

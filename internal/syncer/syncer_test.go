@@ -17,6 +17,7 @@ import (
 
 type mockClient struct {
 	loginFn  func(context.Context, string, string) (string, error)
+	listFn   func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
 	exportFn func(context.Context, string, string) (map[string]any, error)
 	patchFn  func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
 }
@@ -26,6 +27,13 @@ func (m *mockClient) Login(ctx context.Context, baseURL, pw string) (string, err
 		return m.loginFn(ctx, baseURL, pw)
 	}
 	return "tok", nil
+}
+
+func (m *mockClient) ListSettings(ctx context.Context, baseURL, tok string) ([]kiosk.SettingDefinition, error) {
+	if m.listFn != nil {
+		return m.listFn(ctx, baseURL, tok)
+	}
+	return nil, nil
 }
 
 func (m *mockClient) ExportSettings(ctx context.Context, baseURL, tok string) (map[string]any, error) {
@@ -212,34 +220,34 @@ func TestExportAndValueComparison(t *testing.T) {
 	}
 
 	s, _ := syncer.New(mc, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
-	redacted, err := s.Export(ctx, "T1", false)
+	redacted, err := s.Export(ctx, "T1", syncer.ExportOptions{})
 	if err != nil || !strings.Contains(redacted, `"[redacted]"`) {
 		t.Fatalf("expected redacted export, got=%q err=%v", redacted, err)
 	}
-	raw, err := s.Export(ctx, "T1", true)
+	raw, err := s.Export(ctx, "T1", syncer.ExportOptions{IncludeSecrets: true})
 	if err != nil || !strings.Contains(raw, `"secret"`) {
 		t.Fatalf("expected unredacted export, got=%q err=%v", raw, err)
 	}
 
-	if _, err := s.Export(ctx, "missing", false); err == nil {
+	if _, err := s.Export(ctx, "missing", syncer.ExportOptions{}); err == nil {
 		t.Fatal("expected unknown tablet error")
 	}
 	sNoPW, _ := syncer.New(mc, cfg)
-	if _, err := sNoPW.Export(ctx, "T1", false); err == nil {
+	if _, err := sNoPW.Export(ctx, "T1", syncer.ExportOptions{}); err == nil {
 		t.Fatal("expected missing password error")
 	}
 	sLoginErr, _ := syncer.New(&mockClient{loginFn: func(context.Context, string, string) (string, error) { return "", errors.New("fail") }}, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
-	if _, err := sLoginErr.Export(ctx, "T1", false); err == nil {
+	if _, err := sLoginErr.Export(ctx, "T1", syncer.ExportOptions{}); err == nil {
 		t.Fatal("expected login error")
 	}
 	sExportErr, _ := syncer.New(&mockClient{exportFn: func(context.Context, string, string) (map[string]any, error) { return nil, errors.New("fail") }}, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
-	if _, err := sExportErr.Export(ctx, "T1", false); err == nil {
+	if _, err := sExportErr.Export(ctx, "T1", syncer.ExportOptions{}); err == nil {
 		t.Fatal("expected export error")
 	}
 	sMarshalErr, _ := syncer.New(&mockClient{exportFn: func(context.Context, string, string) (map[string]any, error) {
 		return map[string]any{"bad": math.NaN()}, nil
 	}}, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
-	if _, err := sMarshalErr.Export(ctx, "T1", true); err == nil {
+	if _, err := sMarshalErr.Export(ctx, "T1", syncer.ExportOptions{IncludeSecrets: true}); err == nil {
 		t.Fatal("expected marshal error")
 	}
 
@@ -250,3 +258,150 @@ func TestExportAndValueComparison(t *testing.T) {
 		t.Fatal("expected NaN fallback format")
 	}
 }
+
+func TestNonDefaultExportAndDiff(t *testing.T) {
+	ctx := context.Background()
+	defsByHost := map[string][]kiosk.SettingDefinition{
+		"http://192.168.80.10:2324": {
+			{Key: "voice.wake_arbitration", Default: false, Value: true},
+			{Key: "screensaver.mode", Default: "off", Value: "clock"},
+			{Key: "screensaver.brightness", Default: 0.5, Value: 0.5},
+			{Key: "display.brightness", Default: 0.8, Value: 0.4},
+			{Key: "device.name", Default: "", Value: "T1", PerDevice: true},
+			{Key: "ha.secret_extra", Default: nil, Value: "__set__", Secret: true},
+			{Key: "secret.unset", Default: nil, Value: "", Secret: true},
+			{Key: "internal.flag", Default: false, Value: true, Hidden: true},
+		},
+		"http://192.168.80.11:2324": {
+			{Key: "voice.wake_arbitration", Default: false, Value: true},
+			{Key: "screensaver.mode", Default: "off", Value: "clock"},
+			{Key: "display.brightness", Default: 0.8, Value: 0.9},
+			{Key: "device.name", Default: "", Value: "T2", PerDevice: true},
+			{Key: "ha.secret_extra", Default: nil, Value: "__set__", Secret: true},
+		},
+	}
+
+	mc := &mockClient{
+		exportFn: func(context.Context, string, string) (map[string]any, error) {
+			return map[string]any{
+				"voice.wake_arbitration": true,
+				"ha.token":               "secret-token",
+				"browser.zoom":           0.75,
+			}, nil
+		},
+		listFn: func(_ context.Context, baseURL, _ string) ([]kiosk.SettingDefinition, error) {
+			return defsByHost[baseURL], nil
+		},
+	}
+
+	cfg := testConfig()
+	cfg.Tablets = append(cfg.Tablets, config.Tablet{Name: "T2", Host: "192.168.80.11"})
+
+	// Export --non-default --unmanaged --yaml excludes defaults, hidden, unset secrets, and managed keys.
+	s, _ := syncer.New(mc, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
+	ymlOut, err := s.Export(ctx, "T1", syncer.ExportOptions{NonDefault: true, Unmanaged: true, YAML: true})
+	if err != nil {
+		t.Fatalf("Export NonDefault YAML failed: %v", err)
+	}
+	if strings.Contains(ymlOut, "voice.wake_arbitration") || strings.Contains(ymlOut, "screensaver.brightness") || strings.Contains(ymlOut, "internal.flag") || strings.Contains(ymlOut, "secret.unset") {
+		t.Fatalf("unexpected managed/default/hidden key in output:\n%s", ymlOut)
+	}
+	if !strings.Contains(ymlOut, "screensaver.mode: clock") || !strings.Contains(ymlOut, `ha.secret_extra: '[redacted]'`) {
+		t.Fatalf("expected non-default keys in YAML output:\n%s", ymlOut)
+	}
+
+	// NonDefault export ListSettings failure surfaces error.
+	sListErr, _ := syncer.New(&mockClient{listFn: func(context.Context, string, string) ([]kiosk.SettingDefinition, error) {
+		return nil, errors.New("list fail")
+	}}, cfg, syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }))
+	if _, err := sListErr.Export(ctx, "T1", syncer.ExportOptions{NonDefault: true}); err == nil {
+		t.Fatal("expected ListSettings error from Export")
+	}
+
+	// Run with WithDiff(true) groups shared vs per-tablet unmanaged non-default settings.
+	var diffOut bytes.Buffer
+	sDiff, _ := syncer.New(mc, cfg,
+		syncer.WithDiff(true),
+		syncer.WithOutput(&diffOut),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err := sDiff.Run(ctx); err != nil {
+		t.Fatalf("Run --diff failed: %v", err)
+	}
+	diffStr := diffOut.String()
+	if !strings.Contains(diffStr, "# Unmanaged non-default settings") || !strings.Contains(diffStr, "screensaver.mode: clock") || !strings.Contains(diffStr, "device.name: T1") || !strings.Contains(diffStr, "display.brightness: 0.9") {
+		t.Fatalf("unexpected diff output:\n%s", diffStr)
+	}
+
+	// Empty diff when all settings are default/managed produces no unmanaged YAML section.
+	var allDefaultOut bytes.Buffer
+	sAllDefault, _ := syncer.New(
+		&mockClient{
+			exportFn: mc.exportFn,
+			listFn: func(context.Context, string, string) ([]kiosk.SettingDefinition, error) {
+				return []kiosk.SettingDefinition{{Key: "screensaver.mode", Default: "off", Value: "off"}}, nil
+			},
+		},
+		testConfig(),
+		syncer.WithDiff(true),
+		syncer.WithOutput(&allDefaultOut),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err := sAllDefault.Run(ctx); err != nil {
+		t.Fatalf("all-default Run failed: %v", err)
+	}
+	if strings.Contains(allDefaultOut.String(), "Unmanaged") {
+		t.Fatalf("expected no unmanaged section, got:\n%s", allDefaultOut.String())
+	}
+
+	// Run ListSettings error fails run cleanly.
+	sRunListErr, _ := syncer.New(
+		&mockClient{
+			exportFn: mc.exportFn,
+			listFn: func(context.Context, string, string) ([]kiosk.SettingDefinition, error) {
+				return nil, errors.New("list fail")
+			},
+		},
+		testConfig(),
+		syncer.WithDiff(true),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err := sRunListErr.Run(ctx); err == nil {
+		t.Fatal("expected Run error when ListSettings fails")
+	}
+
+	// Failing output writer exercises writeLine error logging.
+	sOutErr, _ := syncer.New(
+		mc,
+		&config.Config{Port: 2324, TimeoutSeconds: 5, Tablets: []config.Tablet{{Name: "T1", Host: "192.168.80.10"}}},
+		syncer.WithDiff(true),
+		syncer.WithOutput(errWriter{}),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err := sOutErr.Run(ctx); err != nil {
+		t.Fatalf("unexpected error with failing output writer: %v", err)
+	}
+
+	// Managed key in cfg.Shared colliding across tablets checks inShared branch in renderUnmanagedNonDefault.
+	sharedOnlyCfg := testConfig()
+	sharedOnlyCfg.Shared["extra.key"] = 1
+	sSharedBranch, _ := syncer.New(
+		&mockClient{
+			exportFn: mc.exportFn,
+			listFn: func(_ context.Context, url, _ string) ([]kiosk.SettingDefinition, error) {
+				return []kiosk.SettingDefinition{{Key: "extra.key", Default: 0, Value: 1}}, nil
+			},
+		},
+		sharedOnlyCfg,
+		syncer.WithDiff(true),
+		syncer.WithOutput(new(bytes.Buffer)),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err := sSharedBranch.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }

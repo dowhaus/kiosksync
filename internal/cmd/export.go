@@ -15,6 +15,9 @@ import (
 
 func exportCmd(c *apprun.Cmd) func() error {
 	includeSecrets := c.RegisterBool("include-secrets", "", false, "include secret values in exported JSON")
+	nonDefault := c.RegisterBool("non-default", "", false, "only include settings whose value differs from factory defaults")
+	unmanaged := c.RegisterBool("unmanaged", "", false, "exclude settings already configured in config.yaml")
+	yamlOut := c.RegisterBool("yaml", "", false, "output YAML instead of JSON")
 
 	return func() error {
 		tablet := c.GetString("tablet")
@@ -43,7 +46,12 @@ func exportCmd(c *apprun.Cmd) func() error {
 		if err != nil {
 			return err
 		}
-		out, err := s.Export(c.Context(), tablet, includeSecrets)
+		out, err := s.Export(c.Context(), tablet, syncer.ExportOptions{
+			IncludeSecrets: includeSecrets,
+			NonDefault:     nonDefault,
+			Unmanaged:      unmanaged,
+			YAML:           yamlOut,
+		})
 		if err != nil {
 			return err
 		}
