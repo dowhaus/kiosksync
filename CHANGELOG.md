@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/dowhaus/kiosksync/compare/v0.1.1...v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **export:** add non-default unmanaged settings discovery and fix lint ([#7](https://github.com/dowhaus/kiosksync/issues/7)) ([49d754b](https://github.com/dowhaus/kiosksync/commit/49d754b3260f73d1b5b82fc6ac9732429ad864f7))
+
 ## [0.1.1](https://github.com/dowhaus/kiosksync/compare/v0.1.0...v0.1.1) (2026-12-11)
 
 
