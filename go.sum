@@ -2,8 +2,8 @@ github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/dowhaus/appconf v0.1.2 h1:J/hc3W1O0+YIq7I8KzuWPKbOxLVo+CcyZUfeI7jYp8w=
 github.com/dowhaus/appconf v0.1.2/go.mod h1:/ZODmkB61Ehpdc27tvz6sxCahIFEYdTQcx5G6mqSfHg=
-github.com/dowhaus/apprun v0.7.1 h1:F+upNtJm+rdJU8YcwiCmpKT+L7q7bhRLSXOCPW4x5K4=
-github.com/dowhaus/apprun v0.7.1/go.mod h1:NIAqBwRYaVpostUMGlMsz2O6P39II/qh3FMqe4YJB0E=
+github.com/dowhaus/apprun v0.7.2 h1:6JUcc2miWLUPh5oNKou1yjCFlI1ocUDsETQSmSEbmUY=
+github.com/dowhaus/apprun v0.7.2/go.mod h1:xY/840fWVdB5K0//ZzCHRNJCc0ZSUuQGLjdr08P6wKo=
 github.com/dowhaus/sets v0.2.1 h1:r9nnXZCIQLehOmf58G35huEydPG1ymKLO3JwcArc9to=
 github.com/dowhaus/sets v0.2.1/go.mod h1:koDY7IeejI2wapqT3wekhZ+bCzdOxL1U/mquZyL1c2c=
 go.yaml.in/yaml/v4 v4.0.0 h1:/LG1pNO84Z4l603j/xMn69CcS5OYhMQ/f7l2LoQUGuw=
