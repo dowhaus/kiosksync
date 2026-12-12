@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/dowhaus/kiosksync/compare/v0.2.1...v0.2.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **deps:** update module github.com/dowhaus/apprun to v0.7.2 ([#12](https://github.com/dowhaus/kiosksync/issues/12)) ([395f175](https://github.com/dowhaus/kiosksync/commit/395f175d6be9d6ee013406a0e08d1ba40e7f83fd))
+
 ## [0.2.1](https://github.com/dowhaus/kiosksync/compare/v0.2.0...v0.2.1) (2026-12-11)
 
 
