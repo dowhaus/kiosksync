@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/dowhaus/kiosksync/compare/v0.2.2...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* **cli:** configure SMTP summary mailer and email on dry-run drift ([#14](https://github.com/dowhaus/kiosksync/issues/14)) ([8762bac](https://github.com/dowhaus/kiosksync/commit/8762bacb4102d3fbc369055c357a090e5d35a562))
+
 ## [0.2.2](https://github.com/dowhaus/kiosksync/compare/v0.2.1...v0.2.2) (2026-12-12)
 
 
