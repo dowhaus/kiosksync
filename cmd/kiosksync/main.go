@@ -11,6 +11,7 @@ func main() {
 		"kiosksync",
 		"Declaratively reconcile Kiosk Satellite tablets via :2324",
 		apprun.WithAutoDotEnv(true),
+		apprun.WithSummaryMailer(apprun.NewSMTPMailerFromConfig("kiosksync", "/etc/gofig/secrets", "/etc/gofig")),
 	)
 	myApp.Run()
 }

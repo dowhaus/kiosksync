@@ -71,5 +71,5 @@ func changesOrErrorsOnly(snap apprun.SummarySnapshot) bool {
 	if strings.Contains(snap.Status, "failed") || snap.Error != "" || len(snap.Errors) > 0 {
 		return true
 	}
-	return snap.Counters["changed"] > 0 || snap.Counters["failed"] > 0
+	return snap.Counters["drift"] > 0 || snap.Counters["changed"] > 0 || snap.Counters["failed"] > 0
 }
