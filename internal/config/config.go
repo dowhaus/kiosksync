@@ -80,6 +80,9 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 	if err := decodeField(appCfg, "shared", &cfg.Shared); err != nil {
 		return nil, fmt.Errorf("parsing shared settings: %w", err)
 	}
+	if cfg.Shared == nil {
+		cfg.Shared = collectPrefixed(appCfg.All(), "shared.")
+	}
 	if err := decodeField(appCfg, "tablets", &cfg.Tablets); err != nil {
 		return nil, fmt.Errorf("parsing tablets: %w", err)
 	}
@@ -105,6 +108,19 @@ func decodeField(appCfg *appconf.Config, key string, dst any) error {
 		return err
 	}
 	return json.Unmarshal(data, dst)
+}
+
+func collectPrefixed(all map[string]any, prefix string) map[string]any {
+	var out map[string]any
+	for k, v := range all {
+		if trimmed, ok := strings.CutPrefix(k, prefix); ok && trimmed != "" {
+			if out == nil {
+				out = make(map[string]any)
+			}
+			out[trimmed] = v
+		}
+	}
+	return out
 }
 
 func (c *Config) validate() error {
