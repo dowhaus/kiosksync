@@ -59,6 +59,9 @@ tablets:
 	if cfg.Port != 2324 || cfg.TimeoutSeconds != 10 || len(cfg.Tablets) != 1 {
 		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
+	if got, ok := cfg.Shared["voice.wake_arbitration"]; !ok || got != true {
+		t.Fatalf("cfg.Shared[voice.wake_arbitration] = %v (ok=%v), want true", got, ok)
+	}
 
 	badPath := filepath.Join(dir, "bad.yaml")
 	if err := os.WriteFile(badPath, []byte(":\n\t: bad"), 0o600); err != nil {
