@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/dowhaus/kiosksync/compare/v0.3.0...v0.3.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **config:** load flattened shared.* keys from appconf ([#16](https://github.com/dowhaus/kiosksync/issues/16)) ([bb55b57](https://github.com/dowhaus/kiosksync/commit/bb55b5761d1140372f6fcf018e99b249773e45e0))
+
 ## [0.3.0](https://github.com/dowhaus/kiosksync/compare/v0.2.2...v0.3.0) (2026-12-13)
 
 
