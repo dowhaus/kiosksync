@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/dowhaus/kiosksync/compare/v0.4.0...v0.5.0) (2026-12-20)
+
+
+### Features
+
+* **syncer:** support screen-size rules via GET /api/health ([#20](https://github.com/dowhaus/kiosksync/issues/20)) ([a3b4481](https://github.com/dowhaus/kiosksync/commit/a3b448126ca882075a3c5794ac256552ff38bcbc))
+
 ## [0.4.0](https://github.com/dowhaus/kiosksync/compare/v0.3.1...v0.4.0) (2026-12-20)
 
 
