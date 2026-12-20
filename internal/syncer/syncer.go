@@ -116,8 +116,9 @@ func (s *Syncer) Run(ctx context.Context) error {
 
 	var unreachable, failed int64
 	var snapshots []tabletSnapshot
+	healthByTablet := make(map[string]*kiosk.HealthInfo, len(targets))
 	for _, tablet := range targets {
-		status, defs := s.reconcileOne(ctx, tablet)
+		status, defs, health := s.reconcileOne(ctx, tablet)
 		s.inc(status)
 		switch status {
 		case "unreachable":
@@ -125,12 +126,15 @@ func (s *Syncer) Run(ctx context.Context) error {
 		case "failed":
 			failed++
 		}
+		if health != nil {
+			healthByTablet[tablet.Name] = health
+		}
 		if len(defs) > 0 {
 			snapshots = append(snapshots, tabletSnapshot{name: tablet.Name, defs: defs})
 		}
 	}
 	if s.diff {
-		s.renderUnmanagedNonDefault(snapshots, targets)
+		s.renderUnmanagedNonDefault(snapshots, targets, healthByTablet)
 	}
 
 	if failed > 0 {
@@ -190,7 +194,15 @@ func (s *Syncer) Export(ctx context.Context, tabletName string, opts ExportOptio
 	}
 
 	if opts.Unmanaged {
-		for k := range s.desiredSettings(tablet) {
+		var health *kiosk.HealthInfo
+		if len(s.cfg.Rules) > 0 {
+			h, err := s.client.GetHealth(ctx, baseURL)
+			if err != nil {
+				return "", fmt.Errorf("health %s: %w", tablet.Name, err)
+			}
+			health = &h
+		}
+		for k := range s.desiredSettings(tablet, health) {
 			delete(settings, k)
 		}
 	}
@@ -262,12 +274,22 @@ func settingExportValue(d kiosk.SettingDefinition) any {
 	return d.Value
 }
 
-func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string, []kiosk.SettingDefinition) {
-	desired := s.desiredSettings(tablet)
+func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string, []kiosk.SettingDefinition, *kiosk.HealthInfo) {
+	baseURL := tablet.BaseURL(s.cfg.Port)
+	var health *kiosk.HealthInfo
+	if len(s.cfg.Rules) > 0 {
+		h, err := s.client.GetHealth(ctx, baseURL)
+		if err != nil {
+			return s.handleNetError(tablet.Name, "health", err), nil, nil
+		}
+		health = &h
+	}
+
+	desired := s.desiredSettings(tablet, health)
 	if len(desired) == 0 && !s.diff {
 		slog.Debug("no managed settings for tablet", "tablet", tablet.Name)
 		s.linef("ok    %s (0 managed settings)", tablet.Name)
-		return "ok", nil
+		return "ok", nil, health
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(desired)) {
@@ -275,7 +297,7 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 		if err != nil {
 			slog.Error("resolve setting failed", "tablet", tablet.Name, "key", k, "err", err)
 			s.linef("err   %s: setting %s: %v", tablet.Name, k, err)
-			return "failed", nil
+			return "failed", nil, health
 		}
 		desired[k] = resolved
 	}
@@ -284,20 +306,19 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 	if pw == "" {
 		slog.Error("missing admin password", "tablet", tablet.Name)
 		s.linef("err   %s: missing admin password", tablet.Name)
-		return "failed", nil
+		return "failed", nil, health
 	}
 
-	baseURL := tablet.BaseURL(s.cfg.Port)
 	token, err := s.client.Login(ctx, baseURL, pw)
 	if err != nil {
-		return s.handleNetError(tablet.Name, "login", err), nil
+		return s.handleNetError(tablet.Name, "login", err), nil, health
 	}
 
 	status := "ok"
 	if len(desired) > 0 {
 		current, err := s.client.ExportSettings(ctx, baseURL, token)
 		if err != nil {
-			return s.handleNetError(tablet.Name, "export", err), nil
+			return s.handleNetError(tablet.Name, "export", err), nil, health
 		}
 
 		patch := computePatch(desired, current)
@@ -311,12 +332,12 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 				slog.Info("patching tablet settings", "tablet", tablet.Name, "count", len(patch))
 				res, err := s.client.PatchSettings(ctx, baseURL, token, patch)
 				if err != nil {
-					return s.handleNetError(tablet.Name, "patch", err), nil
+					return s.handleNetError(tablet.Name, "patch", err), nil, health
 				}
 				if !res.OK {
 					slog.Error("tablet rejected settings", "tablet", tablet.Name, "rejected", res.Rejected, "errors", res.Errors)
 					s.linef("err   %s: rejected=%v errors=%v", tablet.Name, res.Rejected, res.Errors)
-					return "failed", nil
+					return "failed", nil, health
 				}
 				s.linef("fixed %s (%d setting(s) updated)", tablet.Name, len(patch))
 				status = "changed"
@@ -328,19 +349,19 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 	if s.diff {
 		defs, err = s.client.ListSettings(ctx, baseURL, token)
 		if err != nil {
-			return s.handleNetError(tablet.Name, "list-settings", err), nil
+			return s.handleNetError(tablet.Name, "list-settings", err), nil, health
 		}
 	}
-	return status, defs
+	return status, defs, health
 }
 
-func (s *Syncer) renderUnmanagedNonDefault(snapshots []tabletSnapshot, targets []config.Tablet) {
+func (s *Syncer) renderUnmanagedNonDefault(snapshots []tabletSnapshot, targets []config.Tablet, healthByTablet map[string]*kiosk.HealthInfo) {
 	if len(snapshots) == 0 {
 		return
 	}
 	desiredByTablet := make(map[string]map[string]any, len(targets))
 	for _, t := range targets {
-		desiredByTablet[t.Name] = s.desiredSettings(t)
+		desiredByTablet[t.Name] = s.desiredSettings(t, healthByTablet[t.Name])
 	}
 
 	unmanagedByTablet := make(map[string]map[string]kiosk.SettingDefinition, len(snapshots))
@@ -424,11 +445,31 @@ func (s *Syncer) handleNetError(name, op string, err error) string {
 	return "failed"
 }
 
-func (s *Syncer) desiredSettings(tablet config.Tablet) map[string]any {
+func (s *Syncer) desiredSettings(tablet config.Tablet, health *kiosk.HealthInfo) map[string]any {
 	out := make(map[string]any, len(s.cfg.Shared)+len(tablet.Settings))
 	maps.Copy(out, s.cfg.Shared)
+	if health != nil {
+		for _, rule := range s.cfg.Rules {
+			if ruleMatches(rule.When, health.Screen) {
+				maps.Copy(out, rule.Settings)
+			}
+		}
+	}
 	maps.Copy(out, tablet.Settings)
 	return out
+}
+
+func ruleMatches(m config.RuleMatch, screen kiosk.ScreenInfo) bool {
+	if screen.Density <= 0 || screen.Width <= 0 || screen.Height <= 0 {
+		return false
+	}
+	if m.MaxWidthDP > 0 && float64(screen.Width)/screen.Density > m.MaxWidthDP {
+		return false
+	}
+	if m.MaxHeightDP > 0 && float64(screen.Height)/screen.Density > m.MaxHeightDP {
+		return false
+	}
+	return true
 }
 
 func (s *Syncer) logDrift(name string, patch, current map[string]any) {

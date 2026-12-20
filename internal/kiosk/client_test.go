@@ -40,6 +40,8 @@ func TestClientLifecycle(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = io.WriteString(w, `{"error":"unauthorized"}`)
 			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_, _ = io.WriteString(w, `{"name":"ReaganRoom1","model":"FOSSiBOT Q9","brand":"FOSSiBOT","screen":{"width":1024,"height":600,"density":1.25,"orientation":"landscape","rotation":270}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/settings":
 			if r.Header.Get("Authorization") != "Bearer tok-1" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -75,6 +77,14 @@ func TestClientLifecycle(t *testing.T) {
 	}
 	if _, err := c.Login(ctx, srv.URL, "wrong"); err == nil {
 		t.Fatal("expected HTTP 401 error")
+	}
+
+	health, err := c.GetHealth(ctx, srv.URL)
+	if err != nil || health.Screen.Width != 1024 || health.Screen.Height != 600 || health.Screen.Density != 1.25 {
+		t.Fatalf("GetHealth: got=%+v err=%v", health, err)
+	}
+	if _, err := c.GetHealth(ctx, "http://[::1]:badport"); err == nil {
+		t.Fatal("expected error for invalid health URL")
 	}
 
 	settings, err := c.ExportSettings(ctx, srv.URL, tok)

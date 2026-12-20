@@ -140,6 +140,34 @@ func TestFromAppConfErrors(t *testing.T) {
 				}, appconf.SourceFile)
 			},
 		},
+		{
+			name: "empty rule when",
+			setup: func(c *appconf.Config) {
+				c.Set("rules", []map[string]any{{"when": map[string]any{}, "settings": map[string]any{"a": 1}}}, appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "negative max_width_dp",
+			setup: func(c *appconf.Config) {
+				c.Set("rules", []map[string]any{{"when": map[string]any{"max_width_dp": -1}, "settings": map[string]any{"a": 1}}}, appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "negative max_height_dp",
+			setup: func(c *appconf.Config) {
+				c.Set("rules", []map[string]any{{"when": map[string]any{"max_height_dp": -1}, "settings": map[string]any{"a": 1}}}, appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "invalid rules type",
+			setup: func(c *appconf.Config) {
+				c.Set("rules", "not-a-list", appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
 	}
 
 	for _, tc := range tests {

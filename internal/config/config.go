@@ -20,12 +20,26 @@ const (
 	defaultTimeout = 10
 )
 
-// Config holds shared settings and target Kiosk Satellite tablets.
+// Config holds shared settings, conditional rules, and target Kiosk Satellite tablets.
 type Config struct {
 	Port           int            `json:"port,omitempty"`
 	TimeoutSeconds int            `json:"timeout_seconds,omitempty"`
 	Shared         map[string]any `json:"shared,omitempty"`
+	Rules          []Rule         `json:"rules,omitempty"`
 	Tablets        []Tablet       `json:"tablets"`
+}
+
+// Rule applies settings to tablets whose live device metadata matches When.
+type Rule struct {
+	When     RuleMatch      `json:"when"`
+	Settings map[string]any `json:"settings"`
+}
+
+// RuleMatch specifies inclusive upper-bound logical dp screen thresholds.
+// All non-zero fields must match.
+type RuleMatch struct {
+	MaxWidthDP  float64 `json:"max_width_dp,omitempty"`
+	MaxHeightDP float64 `json:"max_height_dp,omitempty"`
 }
 
 // Tablet describes a single managed Kiosk Satellite device.
@@ -83,6 +97,9 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 	if cfg.Shared == nil {
 		cfg.Shared = collectPrefixed(appCfg.All(), "shared.")
 	}
+	if err := decodeField(appCfg, "rules", &cfg.Rules); err != nil {
+		return nil, fmt.Errorf("parsing rules: %w", err)
+	}
 	if err := decodeField(appCfg, "tablets", &cfg.Tablets); err != nil {
 		return nil, fmt.Errorf("parsing tablets: %w", err)
 	}
@@ -129,6 +146,17 @@ func (c *Config) validate() error {
 	}
 	if c.TimeoutSeconds < 1 {
 		return fmt.Errorf("timeout_seconds must be positive, got %d", c.TimeoutSeconds)
+	}
+	for i, r := range c.Rules {
+		if r.When.MaxWidthDP < 0 {
+			return fmt.Errorf("rules[%d]: max_width_dp must be non-negative", i)
+		}
+		if r.When.MaxHeightDP < 0 {
+			return fmt.Errorf("rules[%d]: max_height_dp must be non-negative", i)
+		}
+		if r.When.MaxWidthDP == 0 && r.When.MaxHeightDP == 0 {
+			return fmt.Errorf("rules[%d]: when must specify at least one condition", i)
+		}
 	}
 	if len(c.Tablets) == 0 {
 		return errors.New("at least one tablet is required")
