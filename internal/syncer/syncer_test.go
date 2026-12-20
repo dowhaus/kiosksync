@@ -183,6 +183,68 @@ func TestNoRulesSkipsHealthCheck(t *testing.T) {
 	}
 }
 
+func TestRulesEdgeCasesAndExportUnmanaged(t *testing.T) {
+	healthErr := errors.New("health boom")
+	client := &mockClient{
+		healthFn: func(_ context.Context, baseURL string) (kiosk.HealthInfo, error) {
+			switch baseURL {
+			case "http://err:2324":
+				return kiosk.HealthInfo{}, healthErr
+			case "http://nodensity:2324":
+				return kiosk.HealthInfo{Screen: kiosk.ScreenInfo{Width: 1024, Height: 600, Density: 0}}, nil
+			case "http://tall:2324":
+				return kiosk.HealthInfo{Screen: kiosk.ScreenInfo{Width: 800, Height: 1200, Density: 1.0}}, nil
+			default:
+				return kiosk.HealthInfo{Screen: kiosk.ScreenInfo{Width: 1024, Height: 600, Density: 1.25}}, nil
+			}
+		},
+		exportFn: func(context.Context, string, string) (map[string]any, error) {
+			return map[string]any{"browser.start_url": "mini", "other": true}, nil
+		},
+	}
+
+	cfg := &config.Config{
+		Port:           2324,
+		TimeoutSeconds: 5,
+		Rules: []config.Rule{
+			{
+				When:     config.RuleMatch{MaxHeightDP: 600},
+				Settings: map[string]any{"browser.start_url": "mini"},
+			},
+		},
+		Tablets: []config.Tablet{
+			{Name: "err", Host: "err"},
+			{Name: "nodensity", Host: "nodensity"},
+			{Name: "tall", Host: "tall"},
+			{Name: "small", Host: "small"},
+		},
+	}
+
+	s, err := syncer.New(client, cfg,
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(context.Background()); err == nil {
+		t.Fatal("expected failure when health check returns non-unreachable error")
+	}
+
+	// Export with Unmanaged strips rule-managed key on matching tablet.
+	out, err := s.Export(context.Background(), "small", syncer.ExportOptions{Unmanaged: true})
+	if err != nil {
+		t.Fatalf("Export unmanaged small: %v", err)
+	}
+	if strings.Contains(out, "browser.start_url") || !strings.Contains(out, "other") {
+		t.Fatalf("expected browser.start_url removed and other kept, got:\n%s", out)
+	}
+
+	// Export with Unmanaged propagates GetHealth error.
+	if _, err := s.Export(context.Background(), "err", syncer.ExportOptions{Unmanaged: true}); err == nil || !strings.Contains(err.Error(), "health boom") {
+		t.Fatalf("expected health boom error, got %v", err)
+	}
+}
+
 func TestRunDryRunApplyAndNoDrift(t *testing.T) {
 	live := map[string]any{
 		"voice.wake_arbitration": false,

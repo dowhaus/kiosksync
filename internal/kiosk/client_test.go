@@ -83,6 +83,9 @@ func TestClientLifecycle(t *testing.T) {
 	if err != nil || health.Screen.Width != 1024 || health.Screen.Height != 600 || health.Screen.Density != 1.25 {
 		t.Fatalf("GetHealth: got=%+v err=%v", health, err)
 	}
+	if _, err := c.GetHealth(ctx, "http://[::1]:badport"); err == nil {
+		t.Fatal("expected error for invalid health URL")
+	}
 
 	settings, err := c.ExportSettings(ctx, srv.URL, tok)
 	if err != nil || settings["browser.zoom"] != 0.75 {

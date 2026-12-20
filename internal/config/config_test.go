@@ -161,6 +161,13 @@ func TestFromAppConfErrors(t *testing.T) {
 				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
 			},
 		},
+		{
+			name: "invalid rules type",
+			setup: func(c *appconf.Config) {
+				c.Set("rules", "not-a-list", appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
 	}
 
 	for _, tc := range tests {
