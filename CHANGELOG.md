@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/dowhaus/kiosksync/compare/v0.5.0...v0.6.0) (2026-12-20)
+
+
+### Features
+
+* **syncer:** add manage_defaults and ignore opt-out mode ([#23](https://github.com/dowhaus/kiosksync/issues/23)) ([246afd1](https://github.com/dowhaus/kiosksync/commit/246afd14bdd8ac4fbad2da5b61b70532fe3670b2))
+
 ## [0.5.0](https://github.com/dowhaus/kiosksync/compare/v0.4.0...v0.5.0) (2026-12-20)
 
 
