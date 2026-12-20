@@ -617,3 +617,62 @@ func TestSettingResolver(t *testing.T) {
 		t.Fatal("expected error when setting resolver fails")
 	}
 }
+
+func TestSyncManageDefaultsAndIgnore(t *testing.T) {
+	cfg := &config.Config{
+		Port:           2324,
+		ManageDefaults: true,
+		Ignore:         []string{"fleet.*", "screen.default_brightness"},
+		Shared:         map[string]any{"voice.ha_wake_word": "Hey Jarvis"},
+		Tablets:        []config.Tablet{{Name: "t1", Host: "10.0.0.1"}},
+	}
+	var patched map[string]any
+	fake := &mockClient{
+		listFn: func(context.Context, string, string) ([]kiosk.SettingDefinition, error) {
+			return []kiosk.SettingDefinition{
+				{Key: "voice.ha_wake_word", Value: "Hey Jarvis", Default: "Okay Nabu"},
+				{Key: "alarms.clock_24h", Value: true, Default: false},
+				{Key: "fleet.id", Value: "abc", Default: ""},
+				{Key: "screen.default_brightness", Value: 0.8, Default: 0.5},
+				{Key: "internal.hidden", Value: true, Default: false, Hidden: true},
+				{Key: "ha.token", Value: "sec", Default: "", Secret: true},
+				{Key: "device.name", Value: "t1", Default: "", PerDevice: true},
+				{Key: "meta.nodefault", Value: "x", Default: nil},
+			}, nil
+		},
+		exportFn: func(context.Context, string, string) (map[string]any, error) {
+			return map[string]any{
+				"voice.ha_wake_word":        "Hey Jarvis",
+				"alarms.clock_24h":          true,
+				"fleet.id":                  "abc",
+				"screen.default_brightness": 0.8,
+			}, nil
+		},
+		patchFn: func(_ context.Context, _ string, _ string, settings map[string]any) (kiosk.PatchResult, error) {
+			patched = settings
+			return kiosk.PatchResult{OK: true}, nil
+		},
+	}
+
+	var out bytes.Buffer
+	s, err := syncer.New(
+		fake,
+		cfg,
+		syncer.WithUpdate(true),
+		syncer.WithDiff(true),
+		syncer.WithOutput(&out),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := s.Run(t.Context()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(patched) != 1 || patched["alarms.clock_24h"] != false {
+		t.Fatalf("patched = %v, want only alarms.clock_24h=false", patched)
+	}
+	if strings.Contains(out.String(), "fleet.id") || strings.Contains(out.String(), "screen.default_brightness") {
+		t.Fatalf("ignored keys appeared in output:\n%s", out.String())
+	}
+}

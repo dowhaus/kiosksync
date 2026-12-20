@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"unicode"
@@ -24,6 +25,8 @@ const (
 type Config struct {
 	Port           int            `json:"port,omitempty"`
 	TimeoutSeconds int            `json:"timeout_seconds,omitempty"`
+	ManageDefaults bool           `json:"manage_defaults,omitempty"`
+	Ignore         []string       `json:"ignore,omitempty"`
 	Shared         map[string]any `json:"shared,omitempty"`
 	Rules          []Rule         `json:"rules,omitempty"`
 	Tablets        []Tablet       `json:"tablets"`
@@ -90,6 +93,10 @@ func FromAppConf(appCfg *appconf.Config) (*Config, error) {
 	cfg := Config{
 		Port:           appCfg.GetInt("port"),
 		TimeoutSeconds: appCfg.GetInt("timeout_seconds"),
+		ManageDefaults: appCfg.GetBool("manage_defaults"),
+	}
+	if err := decodeField(appCfg, "ignore", &cfg.Ignore); err != nil {
+		return nil, fmt.Errorf("parsing ignore patterns: %w", err)
 	}
 	if err := decodeField(appCfg, "shared", &cfg.Shared); err != nil {
 		return nil, fmt.Errorf("parsing shared settings: %w", err)
@@ -146,6 +153,14 @@ func (c *Config) validate() error {
 	}
 	if c.TimeoutSeconds < 1 {
 		return fmt.Errorf("timeout_seconds must be positive, got %d", c.TimeoutSeconds)
+	}
+	for i, p := range c.Ignore {
+		if strings.TrimSpace(p) == "" {
+			return fmt.Errorf("ignore[%d]: pattern is required", i)
+		}
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("ignore[%d] (%q): invalid pattern: %w", i, p, err)
+		}
 	}
 	for i, r := range c.Rules {
 		if r.When.MaxWidthDP < 0 {

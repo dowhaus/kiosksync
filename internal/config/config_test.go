@@ -168,6 +168,27 @@ func TestFromAppConfErrors(t *testing.T) {
 				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
 			},
 		},
+		{
+			name: "invalid ignore type",
+			setup: func(c *appconf.Config) {
+				c.Set("ignore", "not-a-list", appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "empty ignore pattern",
+			setup: func(c *appconf.Config) {
+				c.Set("ignore", []string{"  "}, appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
+		{
+			name: "invalid ignore glob",
+			setup: func(c *appconf.Config) {
+				c.Set("ignore", []string{"["}, appconf.SourceFile)
+				c.Set("tablets", []map[string]any{{"name": "t1", "host": "h1"}}, appconf.SourceFile)
+			},
+		},
 	}
 
 	for _, tc := range tests {
