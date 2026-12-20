@@ -205,6 +205,28 @@ func ResolvePassword(t Tablet, envMap map[string]string, getenv func(string) str
 	return ""
 }
 
+// ResolveSettingEnv resolves exact "${ENV_VAR}" string references using getenv or envMap.
+// Non-reference values are returned unchanged. Returns an error if a referenced variable is unset or empty.
+func ResolveSettingEnv(val any, envMap map[string]string, getenv func(string) string) (any, error) {
+	s, ok := val.(string)
+	if !ok || !strings.HasPrefix(s, "${") || !strings.HasSuffix(s, "}") {
+		return val, nil
+	}
+	name := strings.TrimSpace(s[2 : len(s)-1])
+	if name == "" {
+		return nil, errors.New("empty env reference")
+	}
+	if getenv != nil {
+		if v := getenv(name); v != "" {
+			return v, nil
+		}
+	}
+	if v := envMap[name]; v != "" {
+		return v, nil
+	}
+	return nil, fmt.Errorf("missing env var %s", name)
+}
+
 func normalizeEnvSuffix(name string) string {
 	var b strings.Builder
 	prevUnderscore := true

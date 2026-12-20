@@ -196,3 +196,32 @@ func TestEnvFileAndResolvePassword(t *testing.T) {
 		t.Fatalf("got %q, want empty", got)
 	}
 }
+
+func TestResolveSettingEnv(t *testing.T) {
+	envMap := map[string]string{"FROM_FILE": "file-secret"}
+	getenv := func(k string) string {
+		if k == "FROM_ENV" {
+			return "env-secret"
+		}
+		return ""
+	}
+
+	if got, err := config.ResolveSettingEnv(true, envMap, getenv); err != nil || got != true {
+		t.Fatalf("bool passthrough: got=%v err=%v", got, err)
+	}
+	if got, err := config.ResolveSettingEnv("plain", envMap, getenv); err != nil || got != "plain" {
+		t.Fatalf("string passthrough: got=%v err=%v", got, err)
+	}
+	if got, err := config.ResolveSettingEnv("${FROM_ENV}", envMap, getenv); err != nil || got != "env-secret" {
+		t.Fatalf("FROM_ENV: got=%v err=%v", got, err)
+	}
+	if got, err := config.ResolveSettingEnv("${FROM_FILE}", envMap, nil); err != nil || got != "file-secret" {
+		t.Fatalf("FROM_FILE: got=%v err=%v", got, err)
+	}
+	if _, err := config.ResolveSettingEnv("${ }", envMap, getenv); err == nil {
+		t.Fatal("expected error for empty env reference")
+	}
+	if _, err := config.ResolveSettingEnv("${MISSING}", envMap, getenv); err == nil {
+		t.Fatal("expected error for missing env var")
+	}
+}
