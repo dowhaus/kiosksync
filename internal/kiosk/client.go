@@ -41,9 +41,27 @@ type SettingDefinition struct {
 	Hidden    bool   `json:"hidden"`
 }
 
+// ScreenInfo describes display geometry reported by GET /api/health.
+type ScreenInfo struct {
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	Density     float64 `json:"density"`
+	Orientation string  `json:"orientation"`
+	Rotation    int     `json:"rotation"`
+}
+
+// HealthInfo describes read-only device metadata returned by GET /api/health.
+type HealthInfo struct {
+	Name   string     `json:"name"`
+	Model  string     `json:"model"`
+	Brand  string     `json:"brand"`
+	Screen ScreenInfo `json:"screen"`
+}
+
 // Client talks to a Kiosk Satellite device's :2324 Remote Administration API.
 type Client interface {
 	Login(ctx context.Context, baseURL, password string) (string, error)
+	GetHealth(ctx context.Context, baseURL string) (HealthInfo, error)
 	ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error)
 	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
 	PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error)
@@ -91,6 +109,16 @@ func (c *httpClient) Login(ctx context.Context, baseURL, password string) (strin
 		return "", errors.New("empty token in login response")
 	}
 	return resp.Token, nil
+}
+
+// GetHealth fetches unauthenticated device metadata (including screen geometry) via GET /api/health.
+func (c *httpClient) GetHealth(ctx context.Context, baseURL string) (HealthInfo, error) {
+	slog.Debug("fetching kiosk health", "base_url", baseURL)
+	var out HealthInfo
+	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/health", "", nil, &out); err != nil {
+		return HealthInfo{}, err
+	}
+	return out, nil
 }
 
 // ListSettings fetches setting definitions, factory defaults, and live values via GET /api/settings.

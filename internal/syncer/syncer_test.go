@@ -17,9 +17,17 @@ import (
 
 type mockClient struct {
 	loginFn  func(context.Context, string, string) (string, error)
+	healthFn func(context.Context, string) (kiosk.HealthInfo, error)
 	listFn   func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
 	exportFn func(context.Context, string, string) (map[string]any, error)
 	patchFn  func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+}
+
+func (m *mockClient) GetHealth(ctx context.Context, baseURL string) (kiosk.HealthInfo, error) {
+	if m.healthFn != nil {
+		return m.healthFn(ctx, baseURL)
+	}
+	return kiosk.HealthInfo{}, nil
 }
 
 func (m *mockClient) Login(ctx context.Context, baseURL, pw string) (string, error) {
@@ -87,6 +95,91 @@ func TestNewValidation(t *testing.T) {
 	}
 	if _, err := syncer.New(&mockClient{}, nil); err == nil {
 		t.Fatal("expected nil cfg error")
+	}
+}
+
+func TestRulesMatchAndPrecedence(t *testing.T) {
+	patched := make(map[string]map[string]any)
+	healthCalls := 0
+	client := &mockClient{
+		healthFn: func(_ context.Context, baseURL string) (kiosk.HealthInfo, error) {
+			healthCalls++
+			switch baseURL {
+			case "http://small:2324", "http://override:2324":
+				return kiosk.HealthInfo{Screen: kiosk.ScreenInfo{Width: 1024, Height: 600, Density: 1.25}}, nil
+			default:
+				return kiosk.HealthInfo{Screen: kiosk.ScreenInfo{Width: 1920, Height: 1200, Density: 1.5}}, nil
+			}
+		},
+		exportFn: func(context.Context, string, string) (map[string]any, error) {
+			return map[string]any{"browser.start_url": "old"}, nil
+		},
+		patchFn: func(_ context.Context, baseURL, _ string, patch map[string]any) (kiosk.PatchResult, error) {
+			patched[baseURL] = maps.Clone(patch)
+			return kiosk.PatchResult{OK: true}, nil
+		},
+	}
+
+	cfg := &config.Config{
+		Port:           2324,
+		TimeoutSeconds: 5,
+		Shared:         map[string]any{"browser.start_url": "https://ha/home"},
+		Rules: []config.Rule{
+			{
+				When:     config.RuleMatch{MaxWidthDP: 1000},
+				Settings: map[string]any{"browser.start_url": "https://ha/mini"},
+			},
+		},
+		Tablets: []config.Tablet{
+			{Name: "small", Host: "small"},
+			{Name: "large", Host: "large"},
+			{Name: "override", Host: "override", Settings: map[string]any{"browser.start_url": "https://ha/custom"}},
+		},
+	}
+
+	s, err := syncer.New(client, cfg,
+		syncer.WithUpdate(true),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if healthCalls != 3 {
+		t.Fatalf("expected 3 health calls, got %d", healthCalls)
+	}
+	if got := patched["http://small:2324"]["browser.start_url"]; got != "https://ha/mini" {
+		t.Fatalf("small: got %v, want mini", got)
+	}
+	if got := patched["http://large:2324"]["browser.start_url"]; got != "https://ha/home" {
+		t.Fatalf("large: got %v, want home", got)
+	}
+	if got := patched["http://override:2324"]["browser.start_url"]; got != "https://ha/custom" {
+		t.Fatalf("override: got %v, want custom", got)
+	}
+}
+
+func TestNoRulesSkipsHealthCheck(t *testing.T) {
+	healthCalls := 0
+	client := &mockClient{
+		healthFn: func(context.Context, string) (kiosk.HealthInfo, error) {
+			healthCalls++
+			return kiosk.HealthInfo{}, errors.New("should not be called")
+		},
+	}
+	s, err := syncer.New(client, testConfig(),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if healthCalls != 0 {
+		t.Fatalf("expected 0 health calls when no rules configured, got %d", healthCalls)
 	}
 }
 
