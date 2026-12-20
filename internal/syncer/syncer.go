@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -286,7 +287,7 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 	}
 
 	desired := s.desiredSettings(tablet, health)
-	if len(desired) == 0 && !s.diff {
+	if len(desired) == 0 && !s.diff && !s.cfg.ManageDefaults {
 		slog.Debug("no managed settings for tablet", "tablet", tablet.Name)
 		s.linef("ok    %s (0 managed settings)", tablet.Name)
 		return "ok", nil, health
@@ -312,6 +313,17 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 	token, err := s.client.Login(ctx, baseURL, pw)
 	if err != nil {
 		return s.handleNetError(tablet.Name, "login", err), nil, health
+	}
+
+	var defs []kiosk.SettingDefinition
+	if s.cfg.ManageDefaults || s.diff {
+		defs, err = s.client.ListSettings(ctx, baseURL, token)
+		if err != nil {
+			return s.handleNetError(tablet.Name, "list-settings", err), nil, health
+		}
+	}
+	if s.cfg.ManageDefaults {
+		s.mergeDefaults(desired, defs)
 	}
 
 	status := "ok"
@@ -345,13 +357,6 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 		}
 	}
 
-	var defs []kiosk.SettingDefinition
-	if s.diff {
-		defs, err = s.client.ListSettings(ctx, baseURL, token)
-		if err != nil {
-			return s.handleNetError(tablet.Name, "list-settings", err), nil, health
-		}
-	}
 	return status, defs, health
 }
 
@@ -373,6 +378,9 @@ func (s *Syncer) renderUnmanagedNonDefault(snapshots []tabletSnapshot, targets [
 				continue
 			}
 			if _, managed := desired[d.Key]; managed {
+				continue
+			}
+			if isIgnored(d.Key, s.cfg.Ignore) {
 				continue
 			}
 			entries[d.Key] = d
@@ -443,6 +451,30 @@ func (s *Syncer) handleNetError(name, op string, err error) string {
 	slog.Error("tablet sync failed", "tablet", name, "op", op, "err", err)
 	s.linef("err   %s (%s): %v", name, op, err)
 	return "failed"
+}
+
+func (s *Syncer) mergeDefaults(desired map[string]any, defs []kiosk.SettingDefinition) {
+	for _, d := range defs {
+		if d.Hidden || d.Secret || d.PerDevice || d.Default == nil {
+			continue
+		}
+		if _, managed := desired[d.Key]; managed {
+			continue
+		}
+		if isIgnored(d.Key, s.cfg.Ignore) {
+			continue
+		}
+		desired[d.Key] = d.Default
+	}
+}
+
+func isIgnored(key string, patterns []string) bool {
+	for _, p := range patterns {
+		if matched, err := path.Match(p, key); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Syncer) desiredSettings(tablet config.Tablet, health *kiosk.HealthInfo) map[string]any {
