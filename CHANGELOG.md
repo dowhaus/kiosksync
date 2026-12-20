@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/dowhaus/kiosksync/compare/v0.3.1...v0.4.0) (2026-12-20)
+
+
+### Features
+
+* **config:** resolve ${ENV_VAR} references in tablet settings ([#18](https://github.com/dowhaus/kiosksync/issues/18)) ([9a85cf2](https://github.com/dowhaus/kiosksync/commit/9a85cf205e7e6cff8de4708bf6d30e4ea97cef6d))
+
 ## [0.3.1](https://github.com/dowhaus/kiosksync/compare/v0.3.0...v0.3.1) (2026-12-19)
 
 
