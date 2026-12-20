@@ -405,3 +405,60 @@ func TestNonDefaultExportAndDiff(t *testing.T) {
 type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }
+
+func TestSettingResolver(t *testing.T) {
+	cfg := &config.Config{
+		Port:   2324,
+		Shared: map[string]any{"ha.token": "${HA_TOKEN}"},
+		Tablets: []config.Tablet{
+			{Name: "T1", Host: "192.168.1.10"},
+		},
+	}
+
+	var patched map[string]any
+	fake := &mockClient{
+		exportFn: func(context.Context, string, string) (map[string]any, error) {
+			return map[string]any{"ha.token": "old"}, nil
+		},
+		patchFn: func(_ context.Context, _, _ string, p map[string]any) (kiosk.PatchResult, error) {
+			patched = p
+			return kiosk.PatchResult{OK: true}, nil
+		},
+	}
+	s, err := syncer.New(
+		fake,
+		cfg,
+		syncer.WithUpdate(true),
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+		syncer.WithSettingResolver(func(v any) (any, error) {
+			if v == "${HA_TOKEN}" {
+				return "new-secret", nil
+			}
+			return v, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := s.Run(t.Context()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if patched["ha.token"] != "new-secret" {
+		t.Fatalf("patched[ha.token] = %v, want new-secret", patched["ha.token"])
+	}
+
+	sErr, err := syncer.New(
+		fake,
+		cfg,
+		syncer.WithPasswordLookup(func(config.Tablet) string { return "pw" }),
+		syncer.WithSettingResolver(func(any) (any, error) {
+			return nil, errors.New("missing env var HA_TOKEN")
+		}),
+	)
+	if err != nil {
+		t.Fatalf("New error syncer: %v", err)
+	}
+	if err := sErr.Run(t.Context()); err == nil {
+		t.Fatal("expected error when setting resolver fails")
+	}
+}

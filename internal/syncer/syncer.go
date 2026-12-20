@@ -31,6 +31,7 @@ type Syncer struct {
 	strict     bool
 	tabletName string
 	passwordFn func(config.Tablet) string
+	resolveFn  func(any) (any, error)
 	out        io.Writer
 	summary    *apprun.Summary
 }
@@ -55,6 +56,15 @@ func WithPasswordLookup(fn func(config.Tablet) string) Option {
 	return func(s *Syncer) {
 		if fn != nil {
 			s.passwordFn = fn
+		}
+	}
+}
+
+// WithSettingResolver sets a resolver applied to each desired setting value before comparison or patching.
+func WithSettingResolver(fn func(any) (any, error)) Option {
+	return func(s *Syncer) {
+		if fn != nil {
+			s.resolveFn = fn
 		}
 	}
 }
@@ -86,6 +96,7 @@ func New(client kiosk.Client, cfg *config.Config, opts ...Option) (*Syncer, erro
 		cfg:        cfg,
 		out:        io.Discard,
 		passwordFn: func(config.Tablet) string { return "" },
+		resolveFn:  func(v any) (any, error) { return v, nil },
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -257,6 +268,16 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 		slog.Debug("no managed settings for tablet", "tablet", tablet.Name)
 		s.linef("ok    %s (0 managed settings)", tablet.Name)
 		return "ok", nil
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(desired)) {
+		resolved, err := s.resolveFn(desired[k])
+		if err != nil {
+			slog.Error("resolve setting failed", "tablet", tablet.Name, "key", k, "err", err)
+			s.linef("err   %s: setting %s: %v", tablet.Name, k, err)
+			return "failed", nil
+		}
+		desired[k] = resolved
 	}
 
 	pw := s.passwordFn(tablet)

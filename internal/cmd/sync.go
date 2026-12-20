@@ -58,6 +58,9 @@ func syncCmd(c *apprun.Cmd) func() error {
 			syncer.WithPasswordLookup(func(t config.Tablet) string {
 				return config.ResolvePassword(t, envMap, os.Getenv)
 			}),
+			syncer.WithSettingResolver(func(v any) (any, error) {
+				return config.ResolveSettingEnv(v, envMap, os.Getenv)
+			}),
 		)
 		if err != nil {
 			return err
