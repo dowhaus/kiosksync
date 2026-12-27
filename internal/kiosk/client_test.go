@@ -56,6 +56,15 @@ func TestClientLifecycle(t *testing.T) {
 			_, _ = io.WriteString(w, `{"browser.zoom":0.75,"voice.wake_arbitration":true}`)
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/settings":
 			_, _ = io.WriteString(w, `{"ok":true,"rejected":[],"errors":{}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/getRtspStatus":
+			switch r.Header.Get("Authorization") {
+			case "Bearer tok-1":
+				_, _ = io.WriteString(w, `{"ok":true,"data":{"listening":true,"error":""}}`)
+			case "Bearer fail":
+				_, _ = io.WriteString(w, `{"ok":false,"error":"detached"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -106,6 +115,17 @@ func TestClientLifecycle(t *testing.T) {
 	res, err := c.PatchSettings(ctx, srv.URL, tok, map[string]any{"browser.zoom": 0.9})
 	if err != nil || !res.OK {
 		t.Fatalf("PatchSettings: res=%+v err=%v", res, err)
+	}
+
+	rtsp, err := c.GetRtspStatus(ctx, srv.URL, tok)
+	if err != nil || !rtsp.Listening {
+		t.Fatalf("GetRtspStatus: got=%+v err=%v", rtsp, err)
+	}
+	if _, err := c.GetRtspStatus(ctx, srv.URL, "fail"); err == nil {
+		t.Fatal("expected error when getRtspStatus ok=false")
+	}
+	if _, err := c.GetRtspStatus(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error for GetRtspStatus")
 	}
 }
 

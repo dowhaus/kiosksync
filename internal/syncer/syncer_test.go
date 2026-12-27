@@ -16,11 +16,19 @@ import (
 )
 
 type mockClient struct {
-	loginFn  func(context.Context, string, string) (string, error)
-	healthFn func(context.Context, string) (kiosk.HealthInfo, error)
-	listFn   func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
-	exportFn func(context.Context, string, string) (map[string]any, error)
-	patchFn  func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+	loginFn      func(context.Context, string, string) (string, error)
+	healthFn     func(context.Context, string) (kiosk.HealthInfo, error)
+	rtspStatusFn func(context.Context, string, string) (kiosk.RtspStatus, error)
+	listFn       func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
+	exportFn     func(context.Context, string, string) (map[string]any, error)
+	patchFn      func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+}
+
+func (m *mockClient) GetRtspStatus(ctx context.Context, baseURL, tok string) (kiosk.RtspStatus, error) {
+	if m.rtspStatusFn != nil {
+		return m.rtspStatusFn(ctx, baseURL, tok)
+	}
+	return kiosk.RtspStatus{Listening: true}, nil
 }
 
 func (m *mockClient) GetHealth(ctx context.Context, baseURL string) (kiosk.HealthInfo, error) {
@@ -675,4 +683,161 @@ func TestSyncManageDefaultsAndIgnore(t *testing.T) {
 	if strings.Contains(out.String(), "fleet.id") || strings.Contains(out.String(), "screen.default_brightness") {
 		t.Fatalf("ignored keys appeared in output:\n%s", out.String())
 	}
+}
+
+func TestSyncerRtspListenerRestart(t *testing.T) {
+	rtspCfg := func() *config.Config {
+		return &config.Config{
+			Port:           2324,
+			TimeoutSeconds: 5,
+			Shared: map[string]any{
+				"camera.enabled":      true,
+				"camera.rtsp.enabled": true,
+			},
+			Tablets: []config.Tablet{{Name: "T1", Host: "192.168.80.10"}},
+		}
+	}
+	pw := func(config.Tablet) string { return "pw" }
+	inSyncExport := func(context.Context, string, string) (map[string]any, error) {
+		return map[string]any{"camera.enabled": true, "camera.rtsp.enabled": true}, nil
+	}
+
+	t.Run("already listening is a no-op", func(t *testing.T) {
+		var patches int
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{Listening: true}, nil
+			},
+			patchFn: func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error) {
+				patches++
+				return kiosk.PatchResult{OK: true}, nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if patches != 0 {
+			t.Fatalf("patches = %d, want 0", patches)
+		}
+	})
+
+	t.Run("stopped in dry-run reports drift without patching", func(t *testing.T) {
+		var out bytes.Buffer
+		var patches int
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{Listening: false}, nil
+			},
+			patchFn: func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error) {
+				patches++
+				return kiosk.PatchResult{OK: true}, nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithDiff(true), syncer.WithOutput(&out), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if patches != 0 {
+			t.Fatalf("patches = %d, want 0", patches)
+		}
+		if !strings.Contains(out.String(), "rtsp.listening: false -> true") {
+			t.Fatalf("missing rtsp drift output:\n%s", out.String())
+		}
+	})
+
+	t.Run("stopped with existing drift keeps drift status in dry-run", func(t *testing.T) {
+		fake := &mockClient{
+			exportFn: func(context.Context, string, string) (map[string]any, error) {
+				return map[string]any{"camera.enabled": true, "camera.rtsp.enabled": false}, nil
+			},
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{Listening: false}, nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+
+	t.Run("stopped in update mode toggles false then true", func(t *testing.T) {
+		var calls []any
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{Listening: false}, nil
+			},
+			patchFn: func(_ context.Context, _ string, _ string, p map[string]any) (kiosk.PatchResult, error) {
+				calls = append(calls, p["camera.rtsp.enabled"])
+				return kiosk.PatchResult{OK: true}, nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(calls) != 2 || calls[0] != false || calls[1] != true {
+			t.Fatalf("calls = %v, want [false true]", calls)
+		}
+	})
+
+	t.Run("handles status, patch, and rejection errors", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			status  func(context.Context, string, string) (kiosk.RtspStatus, error)
+			patchFn func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+		}{
+			{
+				name: "status error",
+				status: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+					return kiosk.RtspStatus{}, errors.New("boom")
+				},
+			},
+			{
+				name: "patch error",
+				status: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+					return kiosk.RtspStatus{Listening: false}, nil
+				},
+				patchFn: func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error) {
+					return kiosk.PatchResult{}, errors.New("boom")
+				},
+			},
+			{
+				name: "patch rejected",
+				status: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+					return kiosk.RtspStatus{Listening: false}, nil
+				},
+				patchFn: func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error) {
+					return kiosk.PatchResult{OK: false, Rejected: []string{"camera.rtsp.enabled"}}, nil
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fake := &mockClient{exportFn: inSyncExport, rtspStatusFn: tc.status, patchFn: tc.patchFn}
+				s, err := syncer.New(fake, rtspCfg(), syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				if err := s.Run(t.Context()); err == nil {
+					t.Fatalf("expected error for %s", tc.name)
+				}
+			})
+		}
+	})
 }

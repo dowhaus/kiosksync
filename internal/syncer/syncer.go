@@ -357,7 +357,57 @@ func (s *Syncer) reconcileOne(ctx context.Context, tablet config.Tablet) (string
 		}
 	}
 
+	if wantsRtspListener(desired) {
+		next, ok := s.ensureRtspListener(ctx, tablet.Name, baseURL, token, status)
+		if !ok {
+			return next, nil, health
+		}
+		status = next
+	}
+
 	return status, defs, health
+}
+
+func wantsRtspListener(desired map[string]any) bool {
+	cam, camOK := desired["camera.enabled"].(bool)
+	rtsp, rtspOK := desired["camera.rtsp.enabled"].(bool)
+	return camOK && cam && rtspOK && rtsp
+}
+
+// ensureRtspListener cycles camera.rtsp.enabled when Kiosk Satellite reports the listener stopped.
+func (s *Syncer) ensureRtspListener(ctx context.Context, name, baseURL, token, status string) (string, bool) {
+	rtsp, err := s.client.GetRtspStatus(ctx, baseURL, token)
+	if err != nil {
+		return s.handleNetError(name, "rtsp-status", err), false
+	}
+	if rtsp.Listening {
+		slog.Debug("rtsp listener active", "tablet", name)
+		return status, true
+	}
+	if !s.update {
+		s.linef("drift %s (rtsp listener stopped)", name)
+		if s.diff {
+			s.writeLine("      rtsp.listening: false -> true (restart camera.rtsp.enabled)")
+		}
+		if status == "ok" {
+			return "drift", true
+		}
+		return status, true
+	}
+	slog.Info("restarting stopped rtsp listener", "tablet", name, "error", rtsp.Error)
+	for _, enabled := range []bool{false, true} {
+		res, err := s.client.PatchSettings(ctx, baseURL, token, map[string]any{"camera.rtsp.enabled": enabled})
+		if err != nil {
+			return s.handleNetError(name, "rtsp-restart", err), false
+		}
+		if !res.OK {
+			slog.Error("tablet rejected rtsp restart", "tablet", name, "enabled", enabled, "rejected", res.Rejected, "errors", res.Errors)
+			s.linef("err   %s: rtsp restart rejected=%v errors=%v", name, res.Rejected, res.Errors)
+			return "failed", false
+		}
+	}
+	s.linef("fixed %s (restarted rtsp listener)", name)
+	return "changed", true
 }
 
 func (s *Syncer) renderUnmanagedNonDefault(snapshots []tabletSnapshot, targets []config.Tablet, healthByTablet map[string]*kiosk.HealthInfo) {
