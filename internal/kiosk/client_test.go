@@ -63,6 +63,28 @@ func TestClientLifecycle(t *testing.T) {
 			}
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/settings":
 			_, _ = io.WriteString(w, `{"ok":true,"rejected":[],"errors":{}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			if r.Header.Get("Authorization") != "Bearer tok-1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"name":"T1","appVersion":"2026.12.31","screenOn":true,"headless":false,"screensaverActive":false,"currentUrl":"https://ha.example/wall","uptime":{"app":65000}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/restartApp":
+			switch r.Header.Get("Authorization") {
+			case "Bearer tok-1":
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			case "Bearer eof":
+				hj, ok := w.(http.Hijacker)
+				if ok {
+					conn, _, _ := hj.Hijack()
+					_ = conn.Close()
+					return
+				}
+			case "Bearer fail":
+				_, _ = io.WriteString(w, `{"ok":false,"error":"busy"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/getRtspStatus":
 			switch r.Header.Get("Authorization") {
 			case "Bearer tok-1":
@@ -112,6 +134,26 @@ func TestClientLifecycle(t *testing.T) {
 	}
 	if _, err := c.ExportSettings(ctx, srv.URL, "bad"); err == nil {
 		t.Fatal("expected unauthorized error")
+	}
+
+	if err := c.RestartApp(ctx, srv.URL, tok); err != nil {
+		t.Fatalf("RestartApp failed: %v", err)
+	}
+	if err := c.RestartApp(ctx, srv.URL, "eof"); err != nil {
+		t.Fatalf("RestartApp expected EOF success, got %v", err)
+	}
+	if err := c.RestartApp(ctx, srv.URL, "fail"); err == nil {
+		t.Fatal("expected error for restartApp ok=false")
+	}
+	if err := c.RestartApp(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error for restartApp")
+	}
+	info, err := c.GetInfo(ctx, srv.URL, tok)
+	if err != nil || info.Name != "T1" || !info.ScreenOn || info.Uptime.App != 65000 {
+		t.Fatalf("GetInfo: got=%+v err=%v", info, err)
+	}
+	if _, err := c.GetInfo(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error for GetInfo")
 	}
 
 	defs, err := c.ListSettings(ctx, srv.URL, tok)

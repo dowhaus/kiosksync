@@ -64,11 +64,34 @@ type RtspStatus struct {
 	Error     string `json:"error"`
 }
 
+// UptimeInfo holds uptime counters (milliseconds) returned by GET /api/info.
+type UptimeInfo struct {
+	App     int64 `json:"app"`
+	Device  int64 `json:"device"`
+	Network int64 `json:"network"`
+}
+
+// DeviceInfo describes live device state returned by GET /api/info.
+type DeviceInfo struct {
+	Name              string     `json:"name"`
+	Model             string     `json:"model"`
+	OSVersion         string     `json:"osVersion"`
+	AppVersion        string     `json:"appVersion"`
+	ScreenOn          bool       `json:"screenOn"`
+	Headless          bool       `json:"headless"`
+	ScreensaverActive bool       `json:"screensaverActive"`
+	Brightness        float64    `json:"brightness"`
+	CurrentURL        string     `json:"currentUrl"`
+	Uptime            UptimeInfo `json:"uptime"`
+}
+
 // Client talks to a Kiosk Satellite device's :2324 Remote Administration API.
 type Client interface {
 	Login(ctx context.Context, baseURL, password string) (string, error)
 	GetHealth(ctx context.Context, baseURL string) (HealthInfo, error)
+	GetInfo(ctx context.Context, baseURL, token string) (DeviceInfo, error)
 	GetRtspStatus(ctx context.Context, baseURL, token string) (RtspStatus, error)
+	RestartApp(ctx context.Context, baseURL, token string) error
 	ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error)
 	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
 	PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error)
@@ -126,6 +149,37 @@ func (c *httpClient) GetHealth(ctx context.Context, baseURL string) (HealthInfo,
 		return HealthInfo{}, err
 	}
 	return out, nil
+}
+
+// GetInfo fetches live device status via GET /api/info.
+func (c *httpClient) GetInfo(ctx context.Context, baseURL, token string) (DeviceInfo, error) {
+	slog.Debug("fetching kiosk info", "base_url", baseURL)
+	var out DeviceInfo
+	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/info", token, nil, &out); err != nil {
+		return DeviceInfo{}, err
+	}
+	return out, nil
+}
+
+// RestartApp restarts the Kiosk Satellite app via POST /api/commands/restartApp.
+// An EOF disconnect is treated as success because the app exits while handling the command.
+func (c *httpClient) RestartApp(ctx context.Context, baseURL, token string) error {
+	slog.Debug("restarting kiosk app", "base_url", baseURL)
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/commands/restartApp", token, map[string]any{}, &resp)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("restartApp failed: %s", resp.Error)
+	}
+	return nil
 }
 
 // GetRtspStatus queries the device's RTSP/ONVIF listener state via POST /api/commands/getRtspStatus.
