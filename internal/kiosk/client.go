@@ -58,10 +58,17 @@ type HealthInfo struct {
 	Screen ScreenInfo `json:"screen"`
 }
 
+// RtspStatus reports listener state returned by POST /api/commands/getRtspStatus.
+type RtspStatus struct {
+	Listening bool   `json:"listening"`
+	Error     string `json:"error"`
+}
+
 // Client talks to a Kiosk Satellite device's :2324 Remote Administration API.
 type Client interface {
 	Login(ctx context.Context, baseURL, password string) (string, error)
 	GetHealth(ctx context.Context, baseURL string) (HealthInfo, error)
+	GetRtspStatus(ctx context.Context, baseURL, token string) (RtspStatus, error)
 	ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error)
 	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
 	PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error)
@@ -119,6 +126,23 @@ func (c *httpClient) GetHealth(ctx context.Context, baseURL string) (HealthInfo,
 		return HealthInfo{}, err
 	}
 	return out, nil
+}
+
+// GetRtspStatus queries the device's RTSP/ONVIF listener state via POST /api/commands/getRtspStatus.
+func (c *httpClient) GetRtspStatus(ctx context.Context, baseURL, token string) (RtspStatus, error) {
+	slog.Debug("fetching kiosk rtsp status", "base_url", baseURL)
+	var resp struct {
+		OK    bool       `json:"ok"`
+		Data  RtspStatus `json:"data"`
+		Error string     `json:"error"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/commands/getRtspStatus", token, map[string]any{}, &resp); err != nil {
+		return RtspStatus{}, err
+	}
+	if !resp.OK {
+		return RtspStatus{}, fmt.Errorf("getRtspStatus failed: %s", resp.Error)
+	}
+	return resp.Data, nil
 }
 
 // ListSettings fetches setting definitions, factory defaults, and live values via GET /api/settings.
