@@ -48,12 +48,19 @@ func TestClientLifecycle(t *testing.T) {
 				return
 			}
 			_, _ = io.WriteString(w, `{"settings":[{"key":"browser.zoom","default":1.0,"value":0.75,"secret":false,"perDevice":false}]}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/settings/export":
-			if r.Header.Get("Authorization") != "Bearer tok-1" {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/config/export":
+			switch r.Header.Get("Authorization") {
+			case "Bearer tok-1":
+				if r.URL.Query().Get("dashboards") != "0" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = io.WriteString(w, `{"settings":{"browser.zoom":0.75,"sendspin.ma_token":"secret-tok","voice.wake_arbitration":true}}`)
+			case "Bearer empty":
+				_, _ = io.WriteString(w, `{}`)
+			default:
 				w.WriteHeader(http.StatusUnauthorized)
-				return
 			}
-			_, _ = io.WriteString(w, `{"browser.zoom":0.75,"voice.wake_arbitration":true}`)
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/settings":
 			_, _ = io.WriteString(w, `{"ok":true,"rejected":[],"errors":{}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/getRtspStatus":
@@ -97,8 +104,11 @@ func TestClientLifecycle(t *testing.T) {
 	}
 
 	settings, err := c.ExportSettings(ctx, srv.URL, tok)
-	if err != nil || settings["browser.zoom"] != 0.75 {
+	if err != nil || settings["browser.zoom"] != 0.75 || settings["sendspin.ma_token"] != "secret-tok" {
 		t.Fatalf("ExportSettings: got=%v err=%v", settings, err)
+	}
+	if _, err := c.ExportSettings(ctx, srv.URL, "empty"); err == nil {
+		t.Fatal("expected error for missing settings in config export")
 	}
 	if _, err := c.ExportSettings(ctx, srv.URL, "bad"); err == nil {
 		t.Fatal("expected unauthorized error")
