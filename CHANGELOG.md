@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/dowhaus/kiosksync/compare/v0.6.0...v0.6.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **syncer:** idempotently restart stopped RTSP/ONVIF listener ([#25](https://github.com/dowhaus/kiosksync/issues/25)) ([bce05db](https://github.com/dowhaus/kiosksync/commit/bce05db0a09ed3efc670deca6e07967ff6a44706))
+
 ## [0.6.0](https://github.com/dowhaus/kiosksync/compare/v0.5.0...v0.6.0) (2026-12-20)
 
 
