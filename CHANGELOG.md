@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/dowhaus/kiosksync/compare/v0.6.2...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* add info and restart subcommands ([#29](https://github.com/dowhaus/kiosksync/issues/29)) ([e23425b](https://github.com/dowhaus/kiosksync/commit/e23425ba0d388ebdc43c54690568df68ff84f99e))
+
 ## [0.6.2](https://github.com/dowhaus/kiosksync/compare/v0.6.1...v0.6.2) (2026-12-27)
 
 
