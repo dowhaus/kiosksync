@@ -157,13 +157,19 @@ func (c *httpClient) ListSettings(ctx context.Context, baseURL, token string) ([
 	return resp.Settings, nil
 }
 
+// ExportSettings fetches all live settings (including secrets) via GET /api/config/export?dashboards=0.
 func (c *httpClient) ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error) {
 	slog.Debug("exporting kiosk settings", "base_url", baseURL)
-	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/settings/export", token, nil, &out); err != nil {
+	var resp struct {
+		Settings map[string]any `json:"settings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, baseURL+"/api/config/export?dashboards=0", token, nil, &resp); err != nil {
 		return nil, err
 	}
-	return out, nil
+	if resp.Settings == nil {
+		return nil, errors.New("config export missing settings")
+	}
+	return resp.Settings, nil
 }
 
 func (c *httpClient) PatchSettings(ctx context.Context, baseURL, token string, patch map[string]any) (PatchResult, error) {
