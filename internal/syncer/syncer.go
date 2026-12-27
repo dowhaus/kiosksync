@@ -13,7 +13,9 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dowhaus/apprun"
 	"github.com/dowhaus/kiosksync/internal/config"
@@ -140,6 +142,139 @@ func (s *Syncer) Run(ctx context.Context) error {
 
 	if failed > 0 {
 		return fmt.Errorf("%d tablet(s) failed reconciliation", failed)
+	}
+	if s.strict && unreachable > 0 {
+		return fmt.Errorf("%d tablet(s) unreachable", unreachable)
+	}
+	return nil
+}
+
+// Info queries live device status for all selected tablets and returns a formatted table.
+func (s *Syncer) Info(ctx context.Context) (string, error) {
+	targets, err := s.selectTablets()
+	if err != nil {
+		return "", err
+	}
+	rows := [][]string{{"TABLET", "SCREEN", "HEADLESS", "SS", "VERSION", "UPTIME", "URL"}}
+
+	var unreachable, failed int
+	for _, tablet := range targets {
+		pw := s.passwordFn(tablet)
+		if pw == "" {
+			failed++
+			rows = append(rows, []string{tablet.Name, "-", "-", "-", "-", "-", "error: missing password"})
+			continue
+		}
+		baseURL := tablet.BaseURL(s.cfg.Port)
+		token, err := s.client.Login(ctx, baseURL, pw)
+		if err != nil {
+			if ue, ok := errors.AsType[*kiosk.UnreachableError](err); ok && ue != nil {
+				unreachable++
+				rows = append(rows, []string{tablet.Name, "-", "-", "-", "-", "-", "unreachable"})
+			} else {
+				failed++
+				rows = append(rows, []string{tablet.Name, "-", "-", "-", "-", "-", fmt.Sprintf("error: %v", err)})
+			}
+			continue
+		}
+		info, err := s.client.GetInfo(ctx, baseURL, token)
+		if err != nil {
+			failed++
+			rows = append(rows, []string{tablet.Name, "-", "-", "-", "-", "-", fmt.Sprintf("error: %v", err)})
+			continue
+		}
+		up := (time.Duration(info.Uptime.App) * time.Millisecond).Truncate(time.Second)
+		rows = append(rows, []string{
+			tablet.Name,
+			strconv.FormatBool(info.ScreenOn),
+			strconv.FormatBool(info.Headless),
+			strconv.FormatBool(info.ScreensaverActive),
+			info.AppVersion,
+			up.String(),
+			info.CurrentURL,
+		})
+	}
+	table := formatTable(rows)
+
+	if failed > 0 {
+		return table, fmt.Errorf("%d tablet(s) failed info", failed)
+	}
+	if s.strict && unreachable > 0 {
+		return table, fmt.Errorf("%d tablet(s) unreachable", unreachable)
+	}
+	return table, nil
+}
+
+func formatTable(rows [][]string) string {
+	widths := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, col := range row {
+			widths[i] = max(widths[i], len(col))
+		}
+	}
+	var buf strings.Builder
+	for _, row := range rows {
+		for i, col := range row {
+			if i > 0 {
+				buf.WriteString("  ")
+			}
+			buf.WriteString(col)
+			if i < len(row)-1 {
+				buf.WriteString(strings.Repeat(" ", widths[i]-len(col)))
+			}
+		}
+		buf.WriteByte('\n')
+	}
+	return buf.String()
+}
+
+// Restart restarts the Kiosk Satellite app on all selected tablets (dry-run unless update is enabled).
+func (s *Syncer) Restart(ctx context.Context) error {
+	targets, err := s.selectTablets()
+	if err != nil {
+		return err
+	}
+	var unreachable, failed int
+	for _, tablet := range targets {
+		pw := s.passwordFn(tablet)
+		if pw == "" {
+			failed++
+			s.inc("failed")
+			s.linef("err   %s: missing admin password", tablet.Name)
+			continue
+		}
+		if !s.update {
+			s.inc("drift")
+			s.linef("would restart %s", tablet.Name)
+			slog.Info("would restart tablet", "tablet", tablet.Name)
+			continue
+		}
+		baseURL := tablet.BaseURL(s.cfg.Port)
+		token, err := s.client.Login(ctx, baseURL, pw)
+		if err != nil {
+			if ue, ok := errors.AsType[*kiosk.UnreachableError](err); ok && ue != nil {
+				unreachable++
+				s.inc("unreachable")
+				s.linef("skip  %s (unreachable): %v", tablet.Name, err)
+			} else {
+				failed++
+				s.inc("failed")
+				s.linef("err   %s (login): %v", tablet.Name, err)
+			}
+			continue
+		}
+		if err := s.client.RestartApp(ctx, baseURL, token); err != nil {
+			failed++
+			s.inc("failed")
+			s.linef("err   %s (restart): %v", tablet.Name, err)
+			continue
+		}
+		s.inc("changed")
+		s.linef("ok    %s restarted", tablet.Name)
+		slog.Info("restarted tablet", "tablet", tablet.Name)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d tablet(s) failed restart", failed)
 	}
 	if s.strict && unreachable > 0 {
 		return fmt.Errorf("%d tablet(s) unreachable", unreachable)

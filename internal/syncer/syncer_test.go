@@ -18,10 +18,26 @@ import (
 type mockClient struct {
 	loginFn      func(context.Context, string, string) (string, error)
 	healthFn     func(context.Context, string) (kiosk.HealthInfo, error)
+	infoFn       func(context.Context, string, string) (kiosk.DeviceInfo, error)
 	rtspStatusFn func(context.Context, string, string) (kiosk.RtspStatus, error)
+	restartFn    func(context.Context, string, string) error
 	listFn       func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
 	exportFn     func(context.Context, string, string) (map[string]any, error)
 	patchFn      func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+}
+
+func (m *mockClient) GetInfo(ctx context.Context, baseURL, tok string) (kiosk.DeviceInfo, error) {
+	if m.infoFn != nil {
+		return m.infoFn(ctx, baseURL, tok)
+	}
+	return kiosk.DeviceInfo{}, nil
+}
+
+func (m *mockClient) RestartApp(ctx context.Context, baseURL, tok string) error {
+	if m.restartFn != nil {
+		return m.restartFn(ctx, baseURL, tok)
+	}
+	return nil
 }
 
 func (m *mockClient) GetRtspStatus(ctx context.Context, baseURL, tok string) (kiosk.RtspStatus, error) {
@@ -840,4 +856,116 @@ func TestSyncerRtspListenerRestart(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestInfoAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := &config.Config{
+		Port: 2324,
+		Tablets: []config.Tablet{
+			{Name: "T1", Host: "t1.local"},
+			{Name: "T2", Host: "t2.local"},
+			{Name: "T3", Host: "t3.local"},
+			{Name: "T4", Host: "t4.local"},
+		},
+	}
+	pw := func(tab config.Tablet) string {
+		if tab.Name == "T2" {
+			return ""
+		}
+		return "secret"
+	}
+
+	// Info covers success, missing password, unreachable, login error, info error
+	fcInfo := &mockClient{
+		loginFn: func(_ context.Context, base, _ string) (string, error) {
+			if strings.Contains(base, "t3") {
+				return "", &kiosk.UnreachableError{Err: errors.New("timeout")}
+			}
+			if strings.Contains(base, "t4") {
+				return "", errors.New("401")
+			}
+			return "tok", nil
+		},
+		infoFn: func(context.Context, string, string) (kiosk.DeviceInfo, error) {
+			return kiosk.DeviceInfo{AppVersion: "2026.12.31", ScreenOn: true, CurrentURL: "https://ha/wall", Uptime: kiosk.UptimeInfo{App: 65432}}, nil
+		},
+	}
+	sInfo, _ := syncer.New(fcInfo, cfg, syncer.WithPasswordLookup(pw))
+	out, err := sInfo.Info(ctx)
+	if err == nil || !strings.Contains(out, "T1") || !strings.Contains(out, "1m5s") || !strings.Contains(out, "unreachable") || !strings.Contains(out, "missing password") {
+		t.Fatalf("unexpected info result: out=%q err=%v", out, err)
+	}
+	// Unknown tablet
+	sBad, _ := syncer.New(fcInfo, cfg, syncer.WithTablet("NOPE"))
+	if _, err := sBad.Info(ctx); err == nil {
+		t.Fatal("expected unknown tablet error")
+	}
+	// GetInfo error
+	sInfoErr, _ := syncer.New(&mockClient{infoFn: func(context.Context, string, string) (kiosk.DeviceInfo, error) {
+		return kiosk.DeviceInfo{}, errors.New("boom")
+	}}, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithPasswordLookup(pw))
+	if _, err := sInfoErr.Info(ctx); err == nil {
+		t.Fatal("expected GetInfo error")
+	}
+	// Strict unreachable
+	sInfoStrict, _ := syncer.New(&mockClient{loginFn: func(context.Context, string, string) (string, error) {
+		return "", &kiosk.UnreachableError{Err: errors.New("down")}
+	}}, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithStrict(true), syncer.WithPasswordLookup(pw))
+	if _, err := sInfoStrict.Info(ctx); err == nil {
+		t.Fatal("expected strict unreachable error on Info")
+	}
+	// Happy Info
+	sInfoOK, _ := syncer.New(fcInfo, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithPasswordLookup(pw))
+	if _, err := sInfoOK.Info(ctx); err != nil {
+		t.Fatalf("expected clean Info, got %v", err)
+	}
+
+	// Restart dry-run
+	var restarted []string
+	fcRst := &mockClient{
+		loginFn: func(_ context.Context, base, _ string) (string, error) {
+			if strings.Contains(base, "t3") {
+				return "", &kiosk.UnreachableError{Err: errors.New("timeout")}
+			}
+			if strings.Contains(base, "t4") {
+				return "", errors.New("401")
+			}
+			return "tok", nil
+		},
+		restartFn: func(_ context.Context, base, _ string) error {
+			restarted = append(restarted, base)
+			return nil
+		},
+	}
+	sDry, _ := syncer.New(fcRst, cfg, syncer.WithPasswordLookup(pw))
+	if err := sDry.Restart(ctx); err == nil || len(restarted) != 0 {
+		t.Fatalf("expected missing password err and no restarts on dry-run, got err=%v restarted=%v", err, restarted)
+	}
+	if err := sBad.Restart(ctx); err == nil {
+		t.Fatal("expected unknown tablet error on Restart")
+	}
+	// Restart update covering ok, missing password, unreachable, login err
+	sUpd, _ := syncer.New(fcRst, cfg, syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+	if err := sUpd.Restart(ctx); err == nil || len(restarted) != 1 {
+		t.Fatalf("expected failure and 1 restart, got err=%v restarted=%v", err, restarted)
+	}
+	// RestartApp error
+	sRstErr, _ := syncer.New(&mockClient{restartFn: func(context.Context, string, string) error { return errors.New("busy") }}, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+	if err := sRstErr.Restart(ctx); err == nil {
+		t.Fatal("expected RestartApp error")
+	}
+	// Strict unreachable
+	sRstStrict, _ := syncer.New(&mockClient{loginFn: func(context.Context, string, string) (string, error) {
+		return "", &kiosk.UnreachableError{Err: errors.New("down")}
+	}}, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithUpdate(true), syncer.WithStrict(true), syncer.WithPasswordLookup(pw))
+	if err := sRstStrict.Restart(ctx); err == nil {
+		t.Fatal("expected strict unreachable error on Restart")
+	}
+	// Happy Restart
+	sRstOK, _ := syncer.New(fcRst, &config.Config{Port: 2324, Tablets: []config.Tablet{{Name: "T1", Host: "t1"}}}, syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+	if err := sRstOK.Restart(ctx); err != nil {
+		t.Fatalf("expected clean Restart, got %v", err)
+	}
 }
