@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/dowhaus/kiosksync/compare/v0.6.1...v0.6.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **kiosk:** read live settings via /api/config/export so secret keys stay idempotent ([#27](https://github.com/dowhaus/kiosksync/issues/27)) ([2206ea4](https://github.com/dowhaus/kiosksync/commit/2206ea42af7c0283b167512976ad23fcbb7998e1))
+
 ## [0.6.1](https://github.com/dowhaus/kiosksync/compare/v0.6.0...v0.6.1) (2026-12-27)
 
 
