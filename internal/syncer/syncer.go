@@ -509,10 +509,14 @@ func wantsRtspListener(desired map[string]any) bool {
 	return camOK && cam && rtspOK && rtsp
 }
 
-// ensureRtspListener cycles camera.rtsp.enabled when Kiosk Satellite reports the listener stopped.
+// ensureRtspListener cycles camera.rtsp.enabled when Kiosk Satellite reports the listener stopped,
+// or brings a detached Activity back to the foreground so RTSP can attach.
 func (s *Syncer) ensureRtspListener(ctx context.Context, name, baseURL, token, status string) (string, bool) {
 	rtsp, err := s.client.GetRtspStatus(ctx, baseURL, token)
 	if err != nil {
+		if errors.Is(err, kiosk.ErrActivityDetached) {
+			return s.handleDetachedRtsp(ctx, name, baseURL, token, status)
+		}
 		return s.handleNetError(name, "rtsp-status", err), false
 	}
 	if rtsp.Listening {
@@ -542,6 +546,25 @@ func (s *Syncer) ensureRtspListener(ctx context.Context, name, baseURL, token, s
 		}
 	}
 	s.linef("fixed %s (restarted rtsp listener)", name)
+	return "changed", true
+}
+
+func (s *Syncer) handleDetachedRtsp(ctx context.Context, name, baseURL, token, status string) (string, bool) {
+	if !s.update {
+		s.linef("drift %s (activity detached; rtsp unavailable)", name)
+		if s.diff {
+			s.writeLine("      activity: detached -> foreground (bringToFront for rtsp)")
+		}
+		if status == "ok" {
+			return "drift", true
+		}
+		return status, true
+	}
+	slog.Info("bringing detached kiosk app to front for rtsp", "tablet", name)
+	if err := s.client.BringToFront(ctx, baseURL, token); err != nil {
+		return s.handleNetError(name, "bring-to-front", err), false
+	}
+	s.linef("fixed %s (brought app to front for rtsp)", name)
 	return "changed", true
 }
 
