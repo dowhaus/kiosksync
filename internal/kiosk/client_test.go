@@ -85,10 +85,22 @@ func TestClientLifecycle(t *testing.T) {
 			default:
 				w.WriteHeader(http.StatusUnauthorized)
 			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/bringToFront":
+			switch r.Header.Get("Authorization") {
+			case "Bearer tok-1":
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			case "Bearer fail":
+				_, _ = io.WriteString(w, `{"ok":false,"error":"locked"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/commands/getRtspStatus":
 			switch r.Header.Get("Authorization") {
 			case "Bearer tok-1":
 				_, _ = io.WriteString(w, `{"ok":true,"data":{"listening":true,"error":""}}`)
+			case "Bearer detached":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"ok":false,"error":"RTSP is unavailable while the Activity is detached."}`)
 			case "Bearer fail":
 				_, _ = io.WriteString(w, `{"ok":false,"error":"detached"}`)
 			default:
@@ -169,9 +181,22 @@ func TestClientLifecycle(t *testing.T) {
 		t.Fatalf("PatchSettings: res=%+v err=%v", res, err)
 	}
 
+	if err := c.BringToFront(ctx, srv.URL, tok); err != nil {
+		t.Fatalf("BringToFront failed: %v", err)
+	}
+	if err := c.BringToFront(ctx, srv.URL, "fail"); err == nil {
+		t.Fatal("expected error for bringToFront ok=false")
+	}
+	if err := c.BringToFront(ctx, srv.URL, "bad"); err == nil {
+		t.Fatal("expected unauthorized error for bringToFront")
+	}
+
 	rtsp, err := c.GetRtspStatus(ctx, srv.URL, tok)
 	if err != nil || !rtsp.Listening {
 		t.Fatalf("GetRtspStatus: got=%+v err=%v", rtsp, err)
+	}
+	if _, err := c.GetRtspStatus(ctx, srv.URL, "detached"); !errors.Is(err, kiosk.ErrActivityDetached) {
+		t.Fatalf("expected ErrActivityDetached, got %v", err)
 	}
 	if _, err := c.GetRtspStatus(ctx, srv.URL, "fail"); err == nil {
 		t.Fatal("expected error when getRtspStatus ok=false")

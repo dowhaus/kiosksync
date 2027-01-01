@@ -16,14 +16,15 @@ import (
 )
 
 type mockClient struct {
-	loginFn      func(context.Context, string, string) (string, error)
-	healthFn     func(context.Context, string) (kiosk.HealthInfo, error)
-	infoFn       func(context.Context, string, string) (kiosk.DeviceInfo, error)
-	rtspStatusFn func(context.Context, string, string) (kiosk.RtspStatus, error)
-	restartFn    func(context.Context, string, string) error
-	listFn       func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
-	exportFn     func(context.Context, string, string) (map[string]any, error)
-	patchFn      func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
+	loginFn        func(context.Context, string, string) (string, error)
+	healthFn       func(context.Context, string) (kiosk.HealthInfo, error)
+	infoFn         func(context.Context, string, string) (kiosk.DeviceInfo, error)
+	rtspStatusFn   func(context.Context, string, string) (kiosk.RtspStatus, error)
+	bringToFrontFn func(context.Context, string, string) error
+	restartFn      func(context.Context, string, string) error
+	listFn         func(context.Context, string, string) ([]kiosk.SettingDefinition, error)
+	exportFn       func(context.Context, string, string) (map[string]any, error)
+	patchFn        func(context.Context, string, string, map[string]any) (kiosk.PatchResult, error)
 }
 
 func (m *mockClient) GetInfo(ctx context.Context, baseURL, tok string) (kiosk.DeviceInfo, error) {
@@ -36,6 +37,13 @@ func (m *mockClient) GetInfo(ctx context.Context, baseURL, tok string) (kiosk.De
 func (m *mockClient) RestartApp(ctx context.Context, baseURL, tok string) error {
 	if m.restartFn != nil {
 		return m.restartFn(ctx, baseURL, tok)
+	}
+	return nil
+}
+
+func (m *mockClient) BringToFront(ctx context.Context, baseURL, tok string) error {
+	if m.bringToFrontFn != nil {
+		return m.bringToFrontFn(ctx, baseURL, tok)
 	}
 	return nil
 }
@@ -809,6 +817,95 @@ func TestSyncerRtspListenerRestart(t *testing.T) {
 		}
 		if len(calls) != 2 || calls[0] != false || calls[1] != true {
 			t.Fatalf("calls = %v, want [false true]", calls)
+		}
+	})
+
+	t.Run("detached activity in dry-run reports drift without bringing to front", func(t *testing.T) {
+		var out bytes.Buffer
+		var brought int
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{}, kiosk.ErrActivityDetached
+			},
+			bringToFrontFn: func(context.Context, string, string) error {
+				brought++
+				return nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithDiff(true), syncer.WithOutput(&out), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if brought != 0 {
+			t.Fatalf("expected 0 bringToFront calls in dry-run, got %d", brought)
+		}
+		if !strings.Contains(out.String(), "bringToFront for rtsp") {
+			t.Fatalf("unexpected dry-run output:\n%s", out.String())
+		}
+	})
+
+	t.Run("detached activity with existing drift keeps drift status in dry-run", func(t *testing.T) {
+		fake := &mockClient{
+			exportFn: func(context.Context, string, string) (map[string]any, error) {
+				return map[string]any{"camera.enabled": true, "camera.rtsp.enabled": false}, nil
+			},
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{}, kiosk.ErrActivityDetached
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	})
+
+	t.Run("detached activity in update mode brings app to front", func(t *testing.T) {
+		var brought int
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{}, kiosk.ErrActivityDetached
+			},
+			bringToFrontFn: func(context.Context, string, string) error {
+				brought++
+				return nil
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if brought != 1 {
+			t.Fatalf("expected 1 bringToFront call, got %d", brought)
+		}
+	})
+
+	t.Run("detached activity handles bringToFront error", func(t *testing.T) {
+		fake := &mockClient{
+			exportFn: inSyncExport,
+			rtspStatusFn: func(context.Context, string, string) (kiosk.RtspStatus, error) {
+				return kiosk.RtspStatus{}, kiosk.ErrActivityDetached
+			},
+			bringToFrontFn: func(context.Context, string, string) error {
+				return errors.New("boom")
+			},
+		}
+		s, err := syncer.New(fake, rtspCfg(), syncer.WithUpdate(true), syncer.WithPasswordLookup(pw))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := s.Run(t.Context()); err == nil {
+			t.Fatal("expected error when bringToFront fails")
 		}
 	})
 

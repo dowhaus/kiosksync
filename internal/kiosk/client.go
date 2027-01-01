@@ -23,6 +23,9 @@ type PatchResult struct {
 	Errors   map[string]string `json:"errors"`
 }
 
+// ErrActivityDetached indicates Kiosk Satellite's Android Activity is detached (backgrounded/headless).
+var ErrActivityDetached = errors.New("activity detached")
+
 // UnreachableError wraps transport errors when a tablet cannot be reached.
 type UnreachableError struct {
 	Err error
@@ -91,6 +94,7 @@ type Client interface {
 	GetHealth(ctx context.Context, baseURL string) (HealthInfo, error)
 	GetInfo(ctx context.Context, baseURL, token string) (DeviceInfo, error)
 	GetRtspStatus(ctx context.Context, baseURL, token string) (RtspStatus, error)
+	BringToFront(ctx context.Context, baseURL, token string) error
 	RestartApp(ctx context.Context, baseURL, token string) error
 	ListSettings(ctx context.Context, baseURL, token string) ([]SettingDefinition, error)
 	ExportSettings(ctx context.Context, baseURL, token string) (map[string]any, error)
@@ -182,6 +186,22 @@ func (c *httpClient) RestartApp(ctx context.Context, baseURL, token string) erro
 	return nil
 }
 
+// BringToFront brings the Kiosk Satellite Activity to the foreground via POST /api/commands/bringToFront.
+func (c *httpClient) BringToFront(ctx context.Context, baseURL, token string) error {
+	slog.Debug("bringing kiosk app to front", "base_url", baseURL)
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/commands/bringToFront", token, map[string]any{}, &resp); err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("bringToFront failed: %s", resp.Error)
+	}
+	return nil
+}
+
 // GetRtspStatus queries the device's RTSP/ONVIF listener state via POST /api/commands/getRtspStatus.
 func (c *httpClient) GetRtspStatus(ctx context.Context, baseURL, token string) (RtspStatus, error) {
 	slog.Debug("fetching kiosk rtsp status", "base_url", baseURL)
@@ -190,11 +210,15 @@ func (c *httpClient) GetRtspStatus(ctx context.Context, baseURL, token string) (
 		Data  RtspStatus `json:"data"`
 		Error string     `json:"error"`
 	}
-	if err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/commands/getRtspStatus", token, map[string]any{}, &resp); err != nil {
-		return RtspStatus{}, err
+	err := c.doJSON(ctx, http.MethodPost, baseURL+"/api/commands/getRtspStatus", token, map[string]any{}, &resp)
+	if err == nil && !resp.OK {
+		err = fmt.Errorf("getRtspStatus failed: %s", resp.Error)
 	}
-	if !resp.OK {
-		return RtspStatus{}, fmt.Errorf("getRtspStatus failed: %s", resp.Error)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "activity is detached") {
+			return RtspStatus{}, fmt.Errorf("%w: %w", ErrActivityDetached, err)
+		}
+		return RtspStatus{}, err
 	}
 	return resp.Data, nil
 }
