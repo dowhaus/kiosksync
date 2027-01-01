@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/dowhaus/kiosksync/compare/v0.7.0...v0.7.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **syncer:** bring detached Kiosk Satellite Activity to front for RTSP check ([#31](https://github.com/dowhaus/kiosksync/issues/31)) ([9166a04](https://github.com/dowhaus/kiosksync/commit/9166a04f93812c90b171d41295ad995b264a8387))
+
 ## [0.7.0](https://github.com/dowhaus/kiosksync/compare/v0.6.2...v0.7.0) (2026-12-27)
 
 
